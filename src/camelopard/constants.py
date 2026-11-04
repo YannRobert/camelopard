@@ -10,6 +10,7 @@ FORWARDED_RESPONSE_HEADERS = ("Content-Encoding", "ETag", "Last-Modified")
 # The only relayed paths: what the page reads, nothing else — the PAT must not be usable for anything more.
 RELAYED_PREFIXES = (
     "rest/greenhopper/1.0/xboard/work/allData.json",
+    "rest/greenhopper/1.0/xboard/plan/backlog/data.json",
     "rest/greenhopper/1.0/rapidviewconfig/editmodel.json",
     "rest/api/2/myself",
     "rest/api/2/user/assignable/search",
@@ -118,6 +119,11 @@ CHECKED_MARGIN_S = 15
 RANK_PATH = "rest/agile/1.0/issue/rank"
 ASSIGNEE_PATH = "rest/api/2/issue/{key}/assignee"
 TRANSITIONS_PATH = "rest/api/2/issue/{key}/transitions"
+# Moving an issue into a sprint, or out of every sprint into the backlog. The backlog one takes no rank: the
+# issue is ranked next to its neighbour by a second write, the same for both.
+SPRINT_ISSUES_PATH = "rest/agile/1.0/sprint/{sprint}/issue"
+BACKLOG_ISSUES_PATH = "rest/agile/1.0/backlog/issue"
+SPRINT_ID = re.compile(r"^[0-9]{1,10}\Z")
 # The status of an issue and the transitions out of it, in one read: a move plans its path from both.
 LIVE_TRANSITIONS_PATH = "rest/api/2/issue/{key}?fields=status,issuetype&expand=transitions"
 STATUS_ID = re.compile(r"^[0-9]{1,10}\Z")

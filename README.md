@@ -147,7 +147,7 @@ Creating it takes a few minutes with a text editor:
 - `views` (optional): splits a board with many columns into views, for instance Dev and QA. Each view
   starts at column `from` (name as shown on the board, case-insensitive) and stops where the next view
   starts; a view showing the whole board is added, and keys 1, 2, 3… switch between them. The first view
-  is the default one. Without `views`, the whole board is shown.
+  is the default one. Without `views`, the whole board is shown. The backlog view (`B`) is always there.
 
 ```json
 "views": [
@@ -268,9 +268,10 @@ browser ──► http://localhost:8766 ──► Jira
 | `GET /jira/<path>` | relay to Jira, restricted to an allow-list of paths |
 | `GET /issue/<key>` | local copy of the issue; `?sync=1` resyncs it (`&force=1` ignores freshness) |
 | `GET /transitions/<key>` | transitions available from the issue's status, and the known paths to the others |
-| `PUT /rank` | reorders an issue on the board — one of the three possible writes |
+| `PUT /rank` | reorders an issue on the board or in the backlog — one of the four possible writes |
 | `PUT /assignee` | changes an issue's assignee (`null` unassigns) |
 | `PUT /transition` | brings an issue to a status, through the transitions of the path |
+| `PUT /sprint` | moves an issue to a sprint (`null`: to the backlog), then ranks it next to its neighbour if one is given |
 | `GET /activity?since=<ms>` | status moves, assignments and comments since then, per issue, from the local copy (a month at most) |
 | `GET /stats` | requests made to Jira over 1, 5 and 15 minutes, by origin; `?summary=1` gives the totals only (the header's counter) |
 | `GET /changes` | when the background sync last found a changed issue, and the recently changed issues; tells the server a page is watching, unless `?watch=0` |
@@ -282,6 +283,13 @@ browser ──► http://localhost:8766 ──► Jira
   any other costs another whole board, asked for only while the filter is switched on. Whoever holds issues
   on the board without a quick filter on them is added to the People list, after the board's filters, as a
   filter on the assignee the page evaluates too.
+- **Backlog** (`B`, or the Backlog button next to the views): the sprints not closed, then the backlog,
+  one line per issue in rank order, as on Jira's backlog page. Each section folds, and the fold is
+  remembered. It is read only while shown, in one call to `data.json` (Jira's backlog page endpoint), plus
+  the labels of the sprints to come and of the backlog (agile API, by 50); it refreshes with the board.
+  `data.json` ignores quick filters: one Jira evaluates is asked of the agile API with its JQL, section by
+  section, and only once turned on. A line dragged by its grip is ranked within its section, or moved to
+  another sprint or to the backlog, where it is dropped.
 - **Local copy**: one JSON file per issue. Full sweep at startup, then once a day; in between, only
   modified issues are resynced. Jira cannot notify a local tool (its webhooks need an administrator and an
   address Jira can reach), so it is asked: every 5 minutes, and every 30 seconds (`--watch-interval`) while
@@ -322,9 +330,9 @@ It is a cache: it can be deleted, and it rebuilds itself at the next launch.
 - The server only listens on `127.0.0.1`; any other `Host` header is rejected (DNS rebinding).
 - The PAT never leaves the server: the browser never sees it.
 - Only `GET` is relayed, and only to the paths the page reads.
-- The only three writes (`PUT /rank`, `PUT /assignee` and `PUT /transition`) require the same origin and
-  a JSON body; the server builds the Jira request itself from validated values (issue keys, a user login,
-  a status id, whose path is made of the transitions Jira offers).
+- The only four writes (`PUT /rank`, `PUT /assignee`, `PUT /transition` and `PUT /sprint`) require the
+  same origin and a JSON body; the server builds the Jira request itself from validated values (issue keys,
+  a user login, a status id, whose path is made of the transitions Jira offers, a sprint id).
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 

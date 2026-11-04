@@ -314,7 +314,9 @@ a.btn { display: inline-block; color: var(--text); }
 @keyframes freshness-off { to { opacity: 0.15; } }
 
 .toolbar { flex: none; display: flex; align-items: center; gap: 0.5rem 1rem; padding: 0.35rem 1.2rem 0.7rem; font-size: 0.85rem; }
-.toolbar > .views, .toolbar > .icon-btn { flex: none; }
+.toolbar > .views, .toolbar > .icon-btn, .toolbar > .view-switch { flex: none; }
+/* The backlog is no column view: its button stands apart from theirs, a little detached. */
+.view-switch { display: inline-flex; align-items: center; gap: 0.4rem; }
 /* The filters take what the view, the search and the count leave, on one line (see fitFilters). */
 .filters { flex: 1 1 0; min-width: 0; display: flex; flex-wrap: nowrap; align-items: center; gap: 0.2rem 0.3rem; overflow: hidden; white-space: nowrap; }
 .toolbar { position: relative; }
@@ -457,6 +459,42 @@ main { flex: 1; min-height: 0; overflow: auto; padding: 0 1.2rem 1rem; }
   align-content: start; gap: 0.4rem; padding: 0 0.4rem 0.5rem;
 }
 .cards .empty-col { grid-column: 1 / -1; }
+/* Backlog view: one section per sprint, then the backlog, each issue on one line as in Jira. */
+.board[hidden], .backlog[hidden] { display: none; }
+.backlog { display: grid; align-content: start; gap: 0.6rem; }
+.sprint-section { background: var(--column); border-radius: 8px; }
+.sprint-section h2 {
+  position: sticky; top: 0; z-index: 1; margin: 0; padding: 0.5rem 0.6rem;
+  background: var(--column); border-radius: 8px;
+  font-size: 0.85rem; font-weight: 600; display: flex; align-items: center; gap: 0.7rem;
+}
+.sprint-section .fold {
+  display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.1rem 0.3rem; margin-left: -0.3rem;
+  border: none; border-radius: 4px; background: none; color: var(--text); font: inherit; cursor: pointer;
+}
+.sprint-section .fold:hover { background: var(--chip); }
+.sprint-section .chevron { width: 0.75rem; height: 0.75rem; transition: transform 0.15s; }
+.sprint-section.folded .chevron { transform: rotate(-90deg); }
+.sprint-section .sprint-state {
+  padding: 0.05rem 0.4rem; border-radius: 3px; font-size: 0.7rem; font-weight: 700; text-transform: uppercase;
+  background: var(--status-progress); color: var(--status-progress-fg);
+}
+.sprint-section .dates, .sprint-section h2 .n { color: var(--muted); font-weight: 400; font-size: 0.8rem; }
+.sprint-section h2 .n { margin-left: auto; white-space: nowrap; }
+.sprint-section .rows { display: grid; gap: 2px; padding: 0 0.4rem 0.5rem; }
+.sprint-section .empty-col { padding: 0.4rem 0.6rem; color: var(--muted); font-size: 0.85rem; }
+.card.row { display: flex; align-items: center; gap: 0.5rem; padding: 0.3rem 0.6rem; border-radius: 4px; box-shadow: none; }
+.rows:has(.placeholder) .empty-col { display: none; }
+.card.row .grip { margin: 0 -0.2rem 0 -0.45rem; }
+.card.row .key { flex: none; min-width: 6.5rem; }
+.card.row .summary { flex: 1; min-width: 0; margin: 0; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card.row .epic { flex: none; max-width: 14rem; margin: 0; }
+.card.row .status-pill { flex: none; max-width: 11rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card.row .avatar { width: 1.4rem; height: 1.4rem; font-size: 0.55rem; }
+.card.row .sp { flex: none; min-width: 1.6rem; }
+.card.row .sp:empty { visibility: hidden; }
+.card.row.picked { padding-right: 2rem; }
+.card.row.picked::after { bottom: auto; top: 50%; transform: translateY(-50%); }
 /* Cards side by side: the gap between two board columns must clearly beat the one between two cards, or
    three columns of two lanes read as six. Wider gaps and margins, and a rule under the heading spanning
    both lanes, keep each column one block; one lane per column is left as it is. */
@@ -499,9 +537,9 @@ body.card-dragging, body.card-dragging * { cursor: grabbing !important; user-sel
   white-space: nowrap; font-size: 0.75rem; padding: 0.2rem 0.5rem; border-radius: 3px;
   background: var(--red); color: var(--accent-fg);
 }
-.column.drag-origin { background: color-mix(in srgb, var(--accent) 7%, var(--column)); }
-.column.drag-refused { outline: 2px dashed var(--red); outline-offset: -2px; }
-.column.drag-target { outline: 2px dashed var(--accent); outline-offset: -2px; }
+.drag-origin { background: color-mix(in srgb, var(--accent) 7%, var(--column)); }
+.drag-refused { outline: 2px dashed var(--red); outline-offset: -2px; }
+.drag-target { outline: 2px dashed var(--accent); outline-offset: -2px; }
 .drag-ghost[data-hint-kind="info"]::after { background: var(--chip); color: var(--text); }
 /* The slot stands in for the "—" of an empty column it enters. */
 .cards:has(> .card) > .empty-col { display: none; }

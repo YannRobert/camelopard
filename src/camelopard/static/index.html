@@ -79,7 +79,7 @@ try {
 </header>
 <!-- Second row: what part of the board is shown (view, stand-up, filters, search), and how much of it. -->
 <div class="toolbar">
-  <span class="views" id="views" role="group" aria-label="Board view"></span>
+  <span class="view-switch"><span class="views" id="views" role="group" aria-label="Board view"></span><span class="views" id="backlog-switch"></span></span>
   <button type="button" class="icon-btn standup-btn" id="standup-toggle" aria-pressed="false" title="Stand-up: each one's cards in turn, in the order the floor goes (Shift + S)"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3 20 c0-3.6 2.7-6 6-6 s6 2.4 6 6"/><circle cx="17" cy="9" r="2.5"/><path d="M16.5 14.1 c2.6 0.2 4.5 2.4 4.5 5.4"/></svg></button>
   <div class="criteria">
     <button type="button" class="icon-btn criteria-btn" id="criteria-toggle" aria-expanded="false" aria-controls="criteria-panel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg><span class="n" id="criteria-count"></span></button>
@@ -98,7 +98,7 @@ try {
 <div class="bulk" id="bulk" role="toolbar" aria-label="Picked issues" hidden></div>
 <div class="error-banner" id="offline" role="alert" hidden>The local server does not answer: the board shows the last data received. Start it again (<code>start.sh</code>, <code>open.sh</code> or <code>open.cmd</code>); the page reconnects by itself.</div>
 <div id="errors"></div>
-<main><div class="board" id="board"><div class="skeleton">Loading the board…</div></div></main>
+<main><div class="board" id="board"><div class="skeleton">Loading the board…</div></div><div class="backlog" id="backlog" hidden></div></main>
 <aside id="panel" hidden aria-label="Issue detail" tabindex="-1">
   <div class="grip" id="panel-grip" title="Drag to resize"></div>
   <div class="bar">

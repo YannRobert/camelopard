@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from .constants import (
     ASSIGNEE_PATH,
+    BACKLOG_ISSUES_PATH,
     CONFIG_PLACEHOLDER,
     DEFAULT_RECENT_MINUTES,
     EPOCH_MS,
@@ -29,6 +30,8 @@ from .constants import (
     RANK_PATH,
     RELAY_DECODE_ROUNDS,
     RELAYED_PREFIXES,
+    SPRINT_ID,
+    SPRINT_ISSUES_PATH,
     STATIC_DIR,
     STATUS_ID,
     TRANSITIONS_PATH,
@@ -152,7 +155,12 @@ def make_handler(
         def do_PUT(self):
             if not self.host_allowed() or not self.same_origin():
                 return
-            route = {"/rank": self.put_rank, "/assignee": self.put_assignee, "/transition": self.put_transition}.get(self.path)
+            route = {
+                "/rank": self.put_rank,
+                "/assignee": self.put_assignee,
+                "/transition": self.put_transition,
+                "/sprint": self.put_sprint,
+            }.get(self.path)
             if route is None:
                 self.send_json(404, {"message": "not found"})
                 return
@@ -181,28 +189,79 @@ def make_handler(
             if (before is None) == (after is None) or not all(isinstance(k, str) and ISSUE_KEY.match(k) for k in (key, neighbour)):
                 self.send_json(400, {"message": "one issue key, and exactly one neighbour (before or after)"})
                 return
-            position = "rankBeforeIssue" if before else "rankAfterIssue"
-            response = self.write_jira(
-                "PUT",
-                RANK_PATH,
-                {"issues": [key], position: neighbour}
+            status, errors = self.write_rank(
+                key,
+                before,
+                after
             )
-            if response is None:
-                return
-            status, body = response
-            # 204: ranked. 207: one response per issue, ours included, which may carry a refusal.
-            if status == 207:
-                entries = json.loads(body or b"{}").get("entries", [])
-                errors = [message for entry in entries if entry.get("status", 200) >= 400 for message in entry.get("errors", ["refused"])]
-            else:
-                errors = jira_errors(
-                    status,
-                    body
-                )
             if errors:
                 self.send_json(409 if status < 500 else 502, {"message": ", ".join(errors)})
             else:
                 self.send_json(200, {"ranked": key})
+
+        def write_rank(
+                self,
+                key,
+                before,
+                after
+        ):
+            """Rank the issue next to its neighbour: the status and Jira's refusals, sent by neither of them.
+
+            Unlike write_jira(), nothing is answered here: after a move, a failed rank is only part of the answer.
+            """
+            position = "rankBeforeIssue" if before else "rankAfterIssue"
+            try:
+                status, body = self.send_to_jira(
+                    "PUT",
+                    RANK_PATH,
+                    {"issues": [key], position: before or after}
+                )
+            except (OSError, http.client.HTTPException) as error:
+                return 502, [f"Jira unreachable: {error}"]
+            # 204: ranked. 207: one response per issue, ours included, which may carry a refusal.
+            if status == 207:
+                entries = json.loads(body or b"{}").get("entries", [])
+                return status, [message for entry in entries if entry.get("status", 200) >= 400 for message in entry.get("errors", ["refused"])]
+            return status, jira_errors(
+                status,
+                body
+            )
+
+        def put_sprint(self, request):
+            # null moves the issue to the backlog; a missing "sprint" is an error rather than a silent move there.
+            # The neighbour is optional: an empty sprint has none.
+            key, sprint, before, after = request.get("issue"), request.get("sprint", ""), request.get("before"), request.get("after")
+            neighbour = before or after
+            valid_sprint = sprint is None or (isinstance(sprint, int) and not isinstance(sprint, bool) and SPRINT_ID.match(str(sprint)))
+            valid_neighbour = (before is None and after is None) or ((before is None) != (after is None) and isinstance(neighbour, str) and ISSUE_KEY.match(neighbour))
+            if not (isinstance(key, str) and ISSUE_KEY.match(key)) or not valid_sprint or not valid_neighbour:
+                self.send_json(400, {"message": "one issue key, a sprint id (null for the backlog), and at most one neighbour (before or after)"})
+                return
+            response = self.write_jira(
+                "POST",
+                BACKLOG_ISSUES_PATH if sprint is None else SPRINT_ISSUES_PATH.format(sprint=sprint),
+                {"issues": [key]}
+            )
+            if response is None:
+                return
+            status, body = response
+            errors = jira_errors(
+                status,
+                body
+            )
+            if errors:
+                self.send_json(409 if status < 500 else 502, {"message": ", ".join(errors)})
+                return
+            if neighbour is None:
+                self.send_json(200, {"moved": key})
+                return
+            # The issue is already moved: a rank refused is reported apart, so the page does not put it back.
+            _, rank_errors = self.write_rank(
+                key,
+                before,
+                after
+            )
+            self.send_json(200, {"moved": key, "rankError": ", ".join(rank_errors) or None})
 
         def put_assignee(self, request):
             # null unassigns; a missing "assignee" is an error rather than a silent unassignment.

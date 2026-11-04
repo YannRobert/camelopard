@@ -215,6 +215,15 @@ class HandlerTest(unittest.TestCase):
             with self.subTest(path):
                 self.assertTrue(relay_allowed(path))
 
+    def test_relay_allows_the_backlog_reads(self):
+        for path in (
+            "rest/greenhopper/1.0/xboard/plan/backlog/data.json?rapidViewId=1",
+            "rest/agile/1.0/board/1/backlog?fields=labels&jql=updatedDate%20%3E%3D%20-1d",
+        ):
+            with self.subTest(path):
+                self.assertTrue(relay_allowed(path))
+        self.assertFalse(relay_allowed("rest/greenhopper/1.0/xboard/plan/backlog/other.json"))
+
     def test_relayed_images_kept_by_the_browser(self):
         self.upstream.response = (200, b"png", {"Content-Type": "image/png"})
         connection = http.client.HTTPConnection(
@@ -350,6 +359,76 @@ class HandlerTest(unittest.TestCase):
         status, body = self.assign({"issue": "ABC-1", "assignee": "alice"})
         self.assertEqual(status, 409)
         self.assertEqual(json.loads(body)["message"], "User cannot be assigned")
+
+    def plan(
+            self,
+            payload,
+            origin=None
+    ):
+        return self.put(
+            "/sprint",
+            payload,
+            origin
+        )
+
+    def test_sprint_refuses_other_origin(self):
+        status, _ = self.plan(
+            {"issue": "ABC-1", "sprint": 7},
+            origin="https://attacker.example"
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(self.upstream.requests, [])
+
+    def test_sprint_refuses_invalid_body(self):
+        invalid = (
+            {"issue": "ABC-1"},
+            {"issue": "abc-1", "sprint": 7},
+            {"issue": "ABC-1", "sprint": "7"},
+            {"issue": "ABC-1", "sprint": -7},
+            {"issue": "ABC-1", "sprint": 7.5},
+            {"issue": "ABC-1", "sprint": True},
+            {"issue": "ABC-1", "sprint": 10 ** 12},
+            {"issue": "ABC-1", "sprint": "7/../../api/2/issue"},
+            {"issue": "ABC-1", "sprint": 7, "before": "ABC-2", "after": "ABC-3"},
+            {"issue": "ABC-1", "sprint": 7, "before": "ABC-2\n"},
+            {"issue": "ABC-1", "sprint": None, "after": ["ABC-2"]},
+        )
+        for payload in invalid:
+            with self.subTest(payload):
+                status, _ = self.plan(payload)
+                self.assertEqual(status, 400)
+        self.assertEqual(self.upstream.requests, [])
+
+    def test_sprint_builds_bodies_sent_to_jira(self):
+        self.upstream.response = (204, b"", {})
+        cases = (
+            ({"sprint": 7}, f"{JIRA}/rest/agile/1.0/sprint/7/issue", None),
+            ({"sprint": None, "before": "ABC-2"}, f"{JIRA}/rest/agile/1.0/backlog/issue", {"issues": ["ABC-1"], "rankBeforeIssue": "ABC-2"}),
+            ({"sprint": 7, "after": "ABC-3"}, f"{JIRA}/rest/agile/1.0/sprint/7/issue", {"issues": ["ABC-1"], "rankAfterIssue": "ABC-3"}),
+        )
+        for target, url, rank in cases:
+            with self.subTest(target):
+                self.upstream.requests.clear()
+                status, body = self.plan({"issue": "ABC-1", "extra": "ignored", **target})
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(body), {"moved": "ABC-1"} if rank is None else {"moved": "ABC-1", "rankError": None})
+                moved, *ranked = self.upstream.requests
+                self.assertEqual((moved["method"], moved["url"]), ("POST", url))
+                self.assertEqual(json.loads(moved["body"]), {"issues": ["ABC-1"]})
+                self.assertEqual([json.loads(r["body"]) for r in ranked], [] if rank is None else [rank])
+
+    def test_sprint_reports_jira_refusal_without_ranking(self):
+        self.upstream.response = (400, b'{"errorMessages": ["Sprint is closed"]}', {})
+        status, body = self.plan({"issue": "ABC-1", "sprint": 7, "before": "ABC-2"})
+        self.assertEqual(status, 409)
+        self.assertEqual(json.loads(body)["message"], "Sprint is closed")
+        self.assertEqual(len(self.upstream.requests), 1)
+
+    def test_sprint_reports_a_refused_rank_apart_from_the_move(self):
+        self.upstream.responder = lambda method, url, body: (204, b"", {}) if method == "POST" else (400, b'{"errorMessages": ["Rank refused"]}', {})
+        status, body = self.plan({"issue": "ABC-1", "sprint": 7, "before": "ABC-2"})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"moved": "ABC-1", "rankError": "Rank refused"})
 
     def move(
             self,

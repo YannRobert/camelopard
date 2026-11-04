@@ -102,6 +102,12 @@ const SNAPSHOT_KEY = `sprint-board.${CONFIG.boardId}`;
 const SNAPSHOT_VERSION = 1;
 const REFRESH_LOCK = `sprint-board.${CONFIG.boardId}.refresh`;
 const ALL_DATA = `rest/greenhopper/1.0/xboard/work/allData.json?rapidViewId=${CONFIG.boardId}`;
+// The data of Jira's own backlog page: every sprint not closed and the backlog, in rank order, in one request.
+const BACKLOG_DATA = `rest/greenhopper/1.0/xboard/plan/backlog/data.json?rapidViewId=${CONFIG.boardId}`;
+const BACKLOG_VIEW = "backlog";
+// Sections unfolded (sprint ids, BACKLOG_VIEW for the backlog). By default only the backlog is: grooming
+// starts there; a sprint is unfolded by hand, and stays so.
+const OPEN_KEY = "sprint-board.backlogOpen";
 // Jira Server's epic label palette (ghx-label-N classes).
 const EPIC_COLORS = {
   "ghx-label-1": "#b39578", "ghx-label-2": "#ffc400", "ghx-label-3": "#ffe380", "ghx-label-4": "#79a6ff",
@@ -141,11 +147,15 @@ const PANEL_MAX_HEIGHT = 0.8;
 // Board views, declared in the configuration (views): a board with many columns is split, for instance,
 // into Dev and QA. Each view starts at its `from` column and stops at the next view; a whole-board view is
 // added. Without configuration, no selector: a board with a few columns fits on the screen.
-// The first view is the default one; keys 1, 2, 3… follow the order.
-const VIEWS = CONFIG.views?.length
-  ? [...CONFIG.views.map((v, index) => ({ id: String(index), label: v.label, from: v.from })), { id: "all", label: "All" }]
-    .map((v, index) => ({ ...v, key: String(index + 1) }))
-  : [];
+// The first view is the default one; keys 1, 2, 3… follow the order. The backlog, a list of the sprints to
+// come rather than columns, is always offered, on B.
+const VIEWS = [
+  ...(CONFIG.views?.length
+    ? [...CONFIG.views.map((v, index) => ({ id: String(index), label: v.label, from: v.from })), { id: "all", label: "All" }]
+    : [{ id: "all", label: "Board" }])
+    .map((v, index) => ({ ...v, key: String(index + 1) })),
+  { id: BACKLOG_VIEW, label: "Backlog", key: "b" },
+];
 // The criteria of the filters panel, after Jira's basic search (assignee and labels have their buttons):
 // what an issue holds for each, how a value reads, and its parameter in the address. Columns often merge
 // several statuses: the status criterion tells apart what a column shows together.
@@ -226,7 +236,15 @@ const state = {
   sizeBeforeMiddle: null,
   timeline: readPreference(TIMELINE_KEY) === "on",
   activityScope: ACTIVITY_SCOPES.includes(readPreference(ACTIVITY_SCOPE_KEY)) ? readPreference(ACTIVITY_SCOPE_KEY) : "others",
-  view: VIEWS.some(v => v.id === readPreference(VIEW_KEY)) ? readPreference(VIEW_KEY) : VIEWS[0]?.id ?? "all",
+  view: VIEWS.some(v => v.id === readPreference(VIEW_KEY)) ? readPreference(VIEW_KEY) : VIEWS[0].id,
+  // The column view the backlog goes back to.
+  boardView: VIEWS.some(v => v.id === readPreference(VIEW_KEY) && v.id !== BACKLOG_VIEW) ? readPreference(VIEW_KEY) : VIEWS[0].id,
+  // Backlog view data, as toBacklog() keeps it: not saved with the snapshot, it is only read when shown.
+  backlog: null,
+  backlogLoading: null,
+  // A rank or a move in the backlog touched an active sprint: its board is read again when shown.
+  boardStale: false,
+  unfolded: new Set(readUnfolded()),
 };
 
 function readPreference(key) {
@@ -475,6 +493,20 @@ async function fetchLabels(sprintId) {
   return { labels, reporters };
 }
 
+// The labels of every issue under an agile API path, by key; with a JQL, of the matching issues only.
+async function pagedLabels(
+  path,
+  jql = null
+) {
+  const labels = new Map();
+  const where = jql ? `&jql=${encodeURIComponent(jql)}` : "";
+  for (let startAt = 0; ; startAt += AGILE_PAGE_SIZE) {
+    const page = await jira(`${path}?fields=labels&maxResults=${AGILE_PAGE_SIZE}&startAt=${startAt}${where}`);
+    for (const issue of page.issues) labels.set(issue.key, issue.fields.labels ?? []);
+    if (!page.issues.length || startAt + page.issues.length >= page.total) return labels;
+  }
+}
+
 const personOf = user => user && { login: user.name, name: user.displayName, avatar: user.avatarUrls?.["48x48"] };
 
 // Every issue of a sprint, in rank order, through the agile API's pages of 50; narrowed by a JQL if given.
@@ -569,31 +601,135 @@ function toBoard(
   raw,
   sprintId
 ) {
-  const entities = raw.entityData;
   return {
     at: Date.now(),
     sprintId,
     sprints: raw.sprintsData.sprints.map(s => ({ id: s.id, name: s.name, start: s.startDate, end: s.endDate, days: s.daysRemaining, goal: s.goal })),
     columns: raw.columnsData.columns.map(c => ({ name: c.name, statusIds: c.statusIds })),
-    issues: raw.issuesData.issues.filter(i => !i.hidden).map(i => ({
-      key: i.key,
-      summary: i.summary,
-      typeId: i.typeId,
-      priorityId: i.priorityId,
-      statusId: i.statusId,
-      done: i.done,
-      assignee: i.assignee ?? null,
-      assigneeName: i.assigneeName ?? null,
-      avatar: i.avatarUrl ?? null,
-      epicId: i.epicId ?? null,
-      points: i.estimateStatistic?.statFieldValue?.value ?? null,
-    })),
+    issues: raw.issuesData.issues.filter(i => !i.hidden).map(toIssue),
+    ...toEntities(raw.entityData),
+    filterKeys: {},
+  };
+}
+
+// The board (allData.json) and the backlog (data.json) describe issues and their entities alike.
+function toIssue(raw) {
+  return {
+    key: raw.key,
+    summary: raw.summary,
+    typeId: raw.typeId,
+    priorityId: raw.priorityId,
+    statusId: raw.statusId,
+    done: raw.done,
+    assignee: raw.assignee ?? null,
+    assigneeName: raw.assigneeName ?? null,
+    avatar: raw.avatarUrl ?? null,
+    epicId: raw.epicId ?? null,
+    points: raw.estimateStatistic?.statFieldValue?.value ?? null,
+  };
+}
+
+function toEntities(entities) {
+  return {
     types: mapValues(entities.types, t => ({ name: t.typeName, url: t.typeUrl })),
     priorities: mapValues(entities.priorities, p => ({ name: p.priorityName, url: p.priorityUrl })),
     statuses: mapValues(entities.statuses, s => ({ name: s.statusName, category: s.status?.statusCategory?.key })),
     epics: mapValues(entities.epics ?? {}, e => ({ key: e.epicField.epicKey, text: e.epicField.text, color: e.epicField.epicColor })),
+  };
+}
+
+// The backlog view: one section per sprint not closed (the active ones, then those to come, in Jira's
+// order), then the backlog — the issues in no sprint. Within a section, issues keep data.json's order, which
+// is the rank.
+function toBacklog(raw) {
+  const issues = raw.issues.filter(i => !i.hidden);
+  const sprintOf = new Map();
+  for (const sprint of raw.sprints) for (const id of sprint.issuesIds ?? []) sprintOf.set(id, sprint.id);
+  const keysIn = sprintId => issues.filter(i => (sprintOf.get(i.id) ?? null) === sprintId).map(i => i.key);
+  return {
+    at: Date.now(),
+    sections: [
+      ...raw.sprints.map(s => ({
+        id: s.id,
+        name: s.name,
+        state: s.state,
+        start: s.startDate,
+        end: s.endDate,
+        goal: s.goal,
+        keys: keysIn(s.id),
+      })),
+      { id: null, name: "Backlog", keys: keysIn(null) },
+    ],
+    issues: issues.map(toIssue),
+    ...toEntities(raw.entityData),
     filterKeys: {},
   };
+}
+
+// Read when the backlog view is shown, and refreshed with the board while it stays shown. Labels come from
+// the agile API: the active sprints' from their board when loaded, the others' sprint by sprint, the
+// backlog's from its own endpoint.
+async function fetchBacklog() {
+  await ensureMeta();
+  const backlog = toBacklog(await jira(BACKLOG_DATA));
+  const sources = backlog.sections
+    .filter(section => section.keys.length && !(section.state === "ACTIVE" && state.boards[section.id]))
+    .map(section => pagedLabels(sectionPath(section)));
+  const labels = new Map();
+  for (const board of Object.values(state.boards)) for (const issue of board.issues) labels.set(issue.key, issue.labels ?? []);
+  for (const found of await Promise.all(sources)) for (const [key, value] of found) labels.set(key, value);
+  for (const issue of backlog.issues) issue.labels = labels.get(issue.key) ?? [];
+  await fetchBacklogFilters(backlog);
+  return backlog;
+}
+
+const sectionPath = section => section.id === null
+  ? `rest/agile/1.0/board/${CONFIG.boardId}/backlog`
+  : `rest/agile/1.0/board/${CONFIG.boardId}/sprint/${section.id}/issue`;
+
+// A quick filter Jira evaluates is asked for the backlog only once active: there are as many as the board
+// has, and most are never used on the backlog. data.json ignores activeQuickFilters: the filter's JQL goes
+// to the agile API, section by section, where a loaded active sprint already has its answer.
+async function fetchBacklogFilters(backlog) {
+  const missing = (state.meta?.quickFilters ?? [])
+    .filter(f => state.quick.has(f.id) && !clientPredicate(f) && !backlog.filterKeys[f.id]);
+  await Promise.all(missing.map(async f => {
+    const found = await Promise.all(backlog.sections
+      .filter(section => section.keys.length)
+      .map(async section => state.boards[section.id]?.filterKeys[f.id] ?? [...(await pagedLabels(
+        sectionPath(section),
+        f.query
+      )).keys()]));
+    backlog.filterKeys[f.id] = found.flat();
+  }));
+}
+
+// One load at a time; a view switch during a refresh waits for it.
+function loadBacklog() {
+  state.backlogLoading ??= fetchBacklog()
+    .then(backlog => {
+      state.backlog = backlog;
+      renderFilters();
+      renderBoard();
+    })
+    .catch(error => {
+      state.lastFailure = { at: Date.now(), message: error.message };
+      if (!state.backlog) showError(`Loading the backlog failed: ${error.message}`);
+      renderStatus();
+    })
+    .finally(() => { state.backlogLoading = null; });
+  return state.backlogLoading;
+}
+
+// A quick filter turned on in the backlog view: its issues are asked of Jira if it evaluates it.
+function filterBacklog() {
+  const backlog = state.backlog;
+  if (state.view !== BACKLOG_VIEW || !backlog) return;
+  fetchBacklogFilters(backlog)
+    .then(() => {
+      if (state.backlog === backlog) renderBoard();
+    })
+    .catch(error => flashError(`Quick filter failed on the backlog: ${error.message}`));
 }
 
 function mapValues(
@@ -644,6 +780,7 @@ async function doRefresh() {
     state.lastFailure = null;
     saveSnapshot();
     render();
+    if (state.view === BACKLOG_VIEW) await loadBacklog();
     prefetchOtherSprints();
   } catch (error) {
     state.lastFailure = { at: Date.now(), message: error.message };
@@ -721,7 +858,13 @@ function adoptNewerSnapshot() {
   return adopted;
 }
 
-const age = () => Date.now() - (currentBoard()?.at ?? 0);
+// The backlog shown counts too: a fresh board must not keep an old backlog on screen. One not loaded yet is
+// left to loadBacklog(): counting it as infinitely old would retry a failing load in a loop.
+const dataAt = () => Math.min(
+  currentBoard()?.at ?? 0,
+  state.view === BACKLOG_VIEW ? state.backlog?.at ?? Infinity : Infinity
+);
+const age = () => Date.now() - dataAt();
 
 // Under a lock: all tabs open on the board share a single refresh.
 async function sharedRefresh({ olderThan = 0 } = {}) {
@@ -743,7 +886,7 @@ function scheduleAutoRefresh() {
   clearTimeout(state.timer);
   const board = currentBoard();
   state.timer = state.autoRefresh && board && !document.hidden
-    ? setTimeout(() => sharedRefresh({ olderThan: AUTO_REFRESH_MS - 1000 }), Math.max(0, board.at + AUTO_REFRESH_MS - Date.now()))
+    ? setTimeout(() => sharedRefresh({ olderThan: AUTO_REFRESH_MS - 1000 }), Math.max(0, dataAt() + AUTO_REFRESH_MS - Date.now()))
     : null;
   renderFreshness();
 }
@@ -907,10 +1050,11 @@ function quickFiltersChanged() {
   loadMissingFilterKeys();
   renderFilters();
   renderBoard();
+  filterBacklog();
 }
 
 function renderFilters() {
-  const board = currentBoard();
+  const board = listedBoard();
   const ordered = displayOrder(state.meta?.quickFilters ?? []);
   // A board often has both "assignee = <me>" and "Only My Issues": one button stands for them, the first.
   // A twin switched on (a link shared before) stands for it too.
@@ -1168,14 +1312,19 @@ window.addEventListener("resize", () => {
 });
 
 // Issues and story points displayed — view columns and filters — out of the sprint total:
-// "21 / 49 · 37 / 94 pts". In a Dev view, for instance, the share left on the dev side.
+// "21 / 49 · 37 / 94 pts". In a Dev view, for instance, the share left on the dev side. In the backlog view,
+// out of every sprint not closed and the backlog.
 function countText(board) {
-  const columns = new Set(viewColumns(board, state.view).flatMap(index => board.columns[index].statusIds));
-  const shown = visibleIssues(board).filter(issue => columns.has(issue.statusId));
-  // Rounded to one decimal: 0.1 + 0.2 is not displayed as "0.30000000000000004".
-  const points = issues => formatPoints(Math.round(issues.reduce((sum, issue) => sum + (issue.points ?? 0), 0) * 10) / 10);
-  return `${shown.length} / ${board.issues.length} · ${points(shown)} / ${points(board.issues)} pts`;
+  const columns = board.columns && new Set(viewColumns(board, state.view).flatMap(index => board.columns[index].statusIds));
+  const shown = visibleIssues(board).filter(issue => !columns || columns.has(issue.statusId));
+  return `${shown.length} / ${board.issues.length} · ${sumPoints(shown)} / ${sumPoints(board.issues)} pts`;
 }
+
+// Rounded to one decimal: 0.1 + 0.2 is not displayed as "0.30000000000000004".
+const sumPoints = issues => formatPoints(Math.round(issues.reduce((sum, issue) => sum + (issue.points ?? 0), 0) * 10) / 10);
+
+// The issues listed: the backlog's in its view, the sprint's otherwise.
+const listedBoard = () => state.view === BACKLOG_VIEW ? state.backlog : currentBoard();
 
 // Label buttons, in a stable order: a slot only changes hands to let in an active label (picked from the
 // list), and the least used inactive button then gives it up; the others do not move. Free slots are filled
@@ -1459,22 +1608,52 @@ function renderViews(
   board,
   columnIssues
 ) {
-  $("views").hidden = !VIEWS.length;
-  $("views").innerHTML = VIEWS.map(v => {
+  // Without configured views, a single "Board" view: no selector, as a board with a few columns fits.
+  const columnViews = VIEWS.filter(v => v.id !== BACKLOG_VIEW);
+  $("views").hidden = !CONFIG.views?.length;
+  $("views").innerHTML = columnViews.map(v => {
     const count = viewColumns(board, v.id).reduce((sum, index) => sum + columnIssues[index].length, 0);
     return `<button type="button" data-view="${v.id}" aria-pressed="${state.view === v.id}" title="${v.label} view (key ${v.key})">` +
       `${v.label}<span class="n">${count}</span></button>`;
   }).join("");
+  // A toggle: pressed again, it goes back to the column view left.
+  const planned = plannedCount();
+  const listing = state.view === BACKLOG_VIEW;
+  $("backlog-switch").innerHTML = `<button type="button" data-view="${listing ? state.boardView : BACKLOG_VIEW}" aria-pressed="${listing}" ` +
+    `title="${listing ? "Back to the board (key B)" : "Backlog view: the sprints to come and the backlog (key B)"}">` +
+    `Backlog${planned === null ? "" : `<span class="n">${planned}</span>`}</button>`;
+}
+
+// What is left to plan: the issues of the sprints to come and of the backlog, filters applied. Unknown until
+// the backlog view has been shown once.
+function plannedCount() {
+  const backlog = state.backlog;
+  if (!backlog) return null;
+  const planned = new Set(backlog.sections.filter(section => section.state !== "ACTIVE").flatMap(section => section.keys));
+  return visibleIssues(backlog).filter(issue => planned.has(issue.key)).length;
 }
 
 function setView(view) {
+  // B toggles too: pressed in the backlog, it goes back to the column view left.
+  if (view === BACKLOG_VIEW && state.view === BACKLOG_VIEW) view = state.boardView;
   if (view === state.view) return;
   state.view = view;
+  if (view !== BACKLOG_VIEW) state.boardView = view;
   savePreference(
     VIEW_KEY,
     view
   );
+  // Labels and count follow the issues listed.
+  renderFilters();
   renderBoard();
+  // What was moved or ranked in the backlog changes an active sprint: its board is read again.
+  if (view !== BACKLOG_VIEW && state.boardStale) {
+    state.boardStale = false;
+    sharedRefresh();
+  }
+  if (view !== BACKLOG_VIEW) return;
+  if (!state.backlog || Date.now() - state.backlog.at >= STALE_ON_FOCUS_MS) loadBacklog();
+  else filterBacklog();
 }
 
 // Quick filters add up (AND), as in Jira.
@@ -1570,8 +1749,15 @@ function renderBoard() {
   }
   state.renderLater = false;
   const board = currentBoard();
+  // The view not shown is emptied, not just hidden: its cards would answer every .card[data-key] lookup.
+  const listing = state.view === BACKLOG_VIEW;
+  $("board").hidden = listing;
+  $("backlog").hidden = !listing;
+  if (listing) $("board").innerHTML = "";
+  else $("backlog").innerHTML = "";
   if (!board) {
-    $("board").innerHTML = `<div class="skeleton">Loading the board…</div>`;
+    if (listing) renderBacklog();
+    else $("board").innerHTML = `<div class="skeleton">Loading the board…</div>`;
     return;
   }
   assignHues(board);
@@ -1588,7 +1774,11 @@ function renderBoard() {
   renderStandup();
   renderBulk();
   // The count follows the view and the search, which only redraw the board, not the filter bar.
-  $("count").textContent = countText(board);
+  if (listedBoard()) $("count").textContent = countText(listedBoard());
+  if (listing) {
+    renderBacklog();
+    return;
+  }
   // Columns outside the view: neither rendered nor laid out, not just hidden with CSS.
   const shown = viewColumns(board, state.view).map(index => ({ column: board.columns[index], index }));
   $("board").style.setProperty("--cols", shown.length);
@@ -1643,6 +1833,73 @@ function card(
     (handed ? `<span class="handed" title="Assigned to the person speaking, handed to someone else since ${escapeHtml(formatSince(state.standup.since))}">handed over</span>` : "") +
     (elsewhere && !handed ? `<span class="handed" title="Changed by the person speaking since ${escapeHtml(formatSince(state.standup.since))}, assigned to someone else">worked on</span>` : "") +
     `${GRIP}</div></a>`;
+}
+
+function renderBacklog() {
+  const backlog = state.backlog;
+  if (!backlog) {
+    $("backlog").innerHTML = `<div class="skeleton">Loading the backlog…</div>`;
+    return;
+  }
+  assignHues(backlog);
+  const shown = new Set(visibleIssues(backlog).map(issue => issue.key));
+  const byKey = new Map(backlog.issues.map(issue => [issue.key, issue]));
+  $("backlog").innerHTML = backlog.sections.map(section => {
+    const all = section.keys.map(key => byKey.get(key));
+    const issues = all.filter(issue => shown.has(issue.key));
+    const id = String(section.id ?? BACKLOG_VIEW);
+    const folded = !state.unfolded.has(id);
+    const filtered = issues.length < all.length;
+    const count = filtered
+      ? `${issues.length} / ${all.length} · ${sumPoints(issues)} / ${sumPoints(all)} pts`
+      : `${all.length} issue${all.length === 1 ? "" : "s"} · ${sumPoints(all)} pts`;
+    const empty = all.length ? "No issue matches the filters" : section.id === null ? "The backlog is empty" : "No issue planned in this sprint";
+    return `<section class="sprint-section${folded ? " folded" : ""}" data-section="${escapeHtml(id)}">` +
+      `<h2><button type="button" class="fold" data-fold="${escapeHtml(id)}" aria-expanded="${!folded}"${section.goal ? ` title="${escapeHtml(section.goal)}"` : ""}>` +
+      `<svg class="chevron" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>` +
+      `<span class="name">${escapeHtml(section.name)}</span></button>` +
+      (section.state === "ACTIVE" ? `<span class="sprint-state">Active</span>` : "") +
+      (section.start && section.end ? `<span class="dates">${escapeHtml(section.start.slice(0, 10))} – ${escapeHtml(section.end.slice(0, 10))}</span>` : "") +
+      `<span class="n">${count}</span></h2>` +
+      (folded ? "" : `<div class="rows">${issues.length ? issues.map(issue => row(issue, backlog)).join("") : `<div class="empty-col">${empty}</div>`}</div>`) +
+      `</section>`;
+  }).join("");
+}
+
+// A backlog line, built as a card so that opening, picking, copying and the keyboard work the same.
+function row(
+  issue,
+  board
+) {
+  const epic = board.epics[issue.epicId];
+  const status = board.statuses[issue.statusId];
+  const classes = ["card", "row", issue.done ? "done" : "", issue.key === state.openKey ? "selected" : "", issue.key in state.recent ? "recent" : "", state.picked.has(issue.key) ? "picked" : ""].filter(Boolean).join(" ");
+  return `<a class="${classes}" href="${browseUrl(issue.key)}" data-key="${escapeHtml(issue.key)}" draggable="false">` +
+    `${GRIP}${icon(board.types[issue.typeId])}${icon(board.priorities[issue.priorityId])}` +
+    `<span class="key">${escapeHtml(issue.key)}</span><span class="summary">${escapeHtml(issue.summary)}</span>` +
+    (epic ? `<span class="epic" style="--epic:${EPIC_COLORS[epic.color] ?? "#c1c7d0"}" title="${escapeHtml(epic.key)}">${escapeHtml(epic.text)}</span>` : "") +
+    `<span class="status-pill ${escapeHtml(status?.category ?? "")}">${escapeHtml(status?.name ?? "")}</span>` +
+    avatar(issue.assignee, issue.assigneeName, issue.avatar) +
+    `<span class="sp"${issue.points == null ? ` aria-hidden="true"` : ` title="Story points"`}>${issue.points == null ? "" : formatPoints(issue.points)}</span></a>`;
+}
+
+function readUnfolded() {
+  try {
+    const unfolded = JSON.parse(readPreference(OPEN_KEY));
+    if (Array.isArray(unfolded)) return unfolded.filter(id => typeof id === "string");
+  } catch (ignored) {
+    // Nothing remembered, or unreadable: the default below.
+  }
+  return [BACKLOG_VIEW];
+}
+
+function toggleFolded(id) {
+  if (!state.unfolded.delete(id)) state.unfolded.add(id);
+  savePreference(
+    OPEN_KEY,
+    JSON.stringify([...state.unfolded])
+  );
+  renderBacklog();
 }
 
 function icon(entity) {
@@ -1742,7 +1999,7 @@ const LOAD_ORIGINS = [
   ["detail", "Issue detail", "when opened, if the copy is older than 30 s"],
   ["images", "Images", "icons, avatars, attachment previews; kept for a week by the browser"],
   ["sync", "Background sync", "every 5 min, copies the issues changed in Jira locally"],
-  ["write", "Writes", "reordering, assignments, status changes"],
+  ["write", "Writes", "ranks, assignments, status changes, sprint moves"],
 ];
 
 // Ticks every second: a hanging server must not pile up requests.
@@ -2086,7 +2343,7 @@ async function watchChanges() {
   const { changedAt } = await pollChanges(true) ?? {};
   reloadOpenDetail();
   const board = currentBoard();
-  if (!changedAt || !board || board.at >= changedAt || !state.autoRefresh || drag?.started || state.refreshing) return;
+  if (!changedAt || !board || dataAt() >= changedAt || !state.autoRefresh || drag?.started || state.refreshing) return;
   sharedRefresh({ olderThan: Date.now() - changedAt });
 }
 
@@ -2110,7 +2367,7 @@ async function pollChanges(watching) {
 
 // The picked issues of the sprint shown, in board order; a pick left in another sprint does not count.
 function pickedIssues() {
-  return (currentBoard()?.issues ?? []).filter(issue => state.picked.has(issue.key));
+  return (listedBoard()?.issues ?? []).filter(issue => state.picked.has(issue.key));
 }
 
 function renderBulk() {
@@ -2127,8 +2384,9 @@ function renderBulk() {
     `<select id="bulk-assign" aria-label="Assign the picked issues"${disabled}><option value="">Assign to…</option>` +
     `<option value="-1">Unassigned</option>` +
     people.map((p, index) => `<option value="${index}">${escapeHtml(p.name)}</option>`).join("") + `</select>` +
-    `<select id="bulk-move" aria-label="Move the picked issues"${disabled}><option value="">Move to…</option>` +
-    board.columns.map((c, index) => `<option value="${index}">${escapeHtml(c.name)}</option>`).join("") + `</select>` +
+    // Board columns hold the sprint shown: the backlog lists other sprints' issues too.
+    (state.view === BACKLOG_VIEW || !board ? "" : `<select id="bulk-move" aria-label="Move the picked issues"${disabled}><option value="">Move to…</option>` +
+      board.columns.map((c, index) => `<option value="${index}">${escapeHtml(c.name)}</option>`).join("") + `</select>`) +
     (state.bulkBusy ? `<span class="busy">${escapeHtml(state.bulkBusy)}</span>` : "") +
     `<button type="button" id="bulk-clear" title="Unpick every card (Escape)"${disabled}>Clear</button>`;
   // The board renders again at every sync: rebuilding the bar each time would close a list being opened.
@@ -2641,7 +2899,7 @@ function changeHtml(change) {
 
 // The history gives status names only: the colour comes from the board's status of that name.
 function statusPill(name) {
-  const category = Object.values(currentBoard()?.statuses ?? {}).find(status => status.name === name)?.category ?? "";
+  const category = Object.values((listedBoard() ?? currentBoard())?.statuses ?? {}).find(status => status.name === name)?.category ?? "";
   return `<span class="status-pill ${escapeHtml(category)}">${escapeHtml(name ?? "—")}</span>`;
 }
 
@@ -3331,7 +3589,12 @@ function neighbourCard(
 ) {
   if (!current) return null;
   let target = null;
-  if (key === "ArrowUp" || key === "ArrowDown") {
+  // In the backlog, ↑ ↓ go on from one section to the next, and there is no column to change.
+  if (current.closest("#backlog")) {
+    if (key !== "ArrowUp" && key !== "ArrowDown") return null;
+    const rows = [...document.querySelectorAll("#backlog .card[data-key]")];
+    target = rows[rows.indexOf(current) + (key === "ArrowUp" ? -1 : 1)];
+  } else if (key === "ArrowUp" || key === "ArrowDown") {
     target = key === "ArrowUp" ? current.previousElementSibling : current.nextElementSibling;
   } else {
     const column = current.closest(".column");
@@ -3401,6 +3664,11 @@ document.addEventListener("click", e => {
   if (!$("sprint-panel").hidden && !e.target.closest(".sprint-switch")) toggleSprintPanel(false);
   if (e.target.closest("#clear-filters")) {
     clearFilters();
+    return;
+  }
+  const foldButton = e.target.closest("[data-fold]");
+  if (foldButton) {
+    toggleFolded(foldButton.dataset.fold);
     return;
   }
   const viewButton = e.target.closest("[data-view]");
@@ -3532,7 +3800,7 @@ function renderPicked() {
 // version links each key to Jira, for mail and chat.
 function copiedIssues() {
   const keys = new Set(state.picked.size ? state.picked : state.openKey ? [state.openKey] : []);
-  const issues = (currentBoard()?.issues ?? []).filter(issue => keys.has(issue.key));
+  const issues = (listedBoard()?.issues ?? []).filter(issue => keys.has(issue.key));
   if (!issues.length) return null;
   return {
     count: issues.length,
@@ -3646,6 +3914,9 @@ const scrollBehavior = () => REDUCED_MOTION.matches ? "auto" : "smooth";
 // Near the top or bottom edge of the board, it scrolls by itself, faster as the pointer gets closer.
 const AUTO_SCROLL_EDGE_PX = 60;
 const AUTO_SCROLL_MAX_PX = 18;
+// Where a card can be dropped: a board column, or a backlog section, each holding its list of cards.
+const DROP_ZONE = ".column, .sprint-section";
+const DROP_LIST = ".cards, .rows";
 let drag = null;
 let suppressClick = false;
 
@@ -3697,7 +3968,7 @@ function startDrag() {
   const rect = card.getBoundingClientRect();
   drag.started = true;
   drag.cards = card.parentElement;
-  drag.origin = card.closest(".column");
+  drag.origin = card.closest(DROP_ZONE);
   drag.home = card.nextElementSibling;
   drag.offset = { x: drag.x - rect.left, y: drag.y - rect.top };
   drag.ghost = card.cloneNode(true);
@@ -3712,7 +3983,7 @@ function startDrag() {
     { duration: motionMs(DRAG_ANIMATION_MS), easing: "ease-out" }
   );
   card.classList.add("placeholder");
-  card.closest(".column").classList.add("drag-origin");
+  drag.origin.classList.add("drag-origin");
   document.body.classList.add("card-dragging");
   // The pressed button may have started selecting the card's text.
   getSelection().removeAllRanges();
@@ -3731,14 +4002,14 @@ function moveGhost() {
 // Jira has not answered yet); over a refused column, it stays where it was.
 function followPointer() {
   const under = document.elementFromPoint(drag.pointer.x, drag.pointer.y);
-  const column = under?.closest(".column");
-  document.querySelectorAll(".column.drag-refused, .column.drag-target").forEach(el => el.classList.remove("drag-refused", "drag-target"));
+  const zone = under?.closest(DROP_ZONE);
+  document.querySelectorAll(".drag-refused, .drag-target").forEach(el => el.classList.remove("drag-refused", "drag-target"));
   delete drag.ghost.dataset.hint;
   delete drag.ghost.dataset.hintKind;
-  if (!column) return;
-  if (column !== drag.origin) {
-    const verdict = columnVerdict(column);
-    column.classList.add(verdict.refused ? "drag-refused" : "drag-target");
+  if (!zone) return;
+  if (zone !== drag.origin) {
+    const verdict = zone.matches(".column") ? columnVerdict(zone) : sectionVerdict(zone);
+    zone.classList.add(verdict.refused ? "drag-refused" : "drag-target");
     drag.ghost.dataset.hint = verdict.hint;
     if (!verdict.refused) drag.ghost.dataset.hintKind = "info";
     showSlotStatus(verdict.route);
@@ -3746,11 +4017,24 @@ function followPointer() {
   } else {
     showSlotStatus(null);
   }
-  const cards = column.querySelector(".cards");
+  // A folded section has no list to open a slot in.
+  const cards = zone.querySelector(DROP_LIST);
+  if (!cards) return;
   movePlaceholder(
     slotAt(drag.pointer, cards) ?? null,
     cards
   );
+}
+
+// In the backlog, a card goes to another sprint or to the backlog, in the place it is dropped: a folded
+// section shows no place.
+function sectionVerdict(zone) {
+  if (zone.classList.contains("folded")) return { refused: true, hint: "Unfold it to drop here" };
+  return { refused: false, hint: `Move to ${sectionOf(zone).name}`, route: null };
+}
+
+function sectionOf(zone) {
+  return state.backlog.sections.find(section => String(section.id ?? BACKLOG_VIEW) === zone.dataset.section);
 }
 
 function showSlotStatus(route) {
@@ -3938,16 +4222,18 @@ function dropCard(cancelled) {
   setTimeout(() => { suppressClick = false; });
   cancelAnimationFrame(current.scrollFrame);
   const { card, ghost, cards } = current;
-  const refused = document.querySelector(".column.drag-refused");
-  const landed = card.closest(".column");
+  const refused = document.querySelector(".drag-refused");
+  const landed = card.closest(DROP_ZONE);
   // Jira may answer after the pointer left the slot's column: it counts as a drop on it.
-  const unreachable = landed !== current.origin && (current.transitions?.error || current.transitions?.list && !routeTo(
+  const unreachable = landed !== current.origin && landed.matches(".column") && (current.transitions?.error || current.transitions?.list && !routeTo(
     current.transitions,
     Number(landed.dataset.col)
   ));
   if (cancelled || refused || unreachable) cards.insertBefore(card, current.home);
-  const column = card.parentElement === cards ? null : Number(card.closest(".column").dataset.col);
-  const moved = column !== null || card.nextElementSibling !== current.home;
+  const zone = card.parentElement === cards ? null : card.closest(DROP_ZONE);
+  const column = zone?.matches(".column") ? Number(zone.dataset.col) : null;
+  const section = zone?.matches(".sprint-section") ? sectionOf(zone) : null;
+  const moved = zone !== null || card.nextElementSibling !== current.home;
   const target = card.getBoundingClientRect();
   const from = ghost.getBoundingClientRect();
   const landing = ghost.animate(
@@ -3973,6 +4259,12 @@ function dropCard(cancelled) {
         neighbour,
         current.transitions ?? loadTransitions(current.key)
       );
+    } else if (section) {
+      planIssue(
+        current.key,
+        section,
+        neighbour
+      );
     } else if (moved) {
       rankIssue(
         current.key,
@@ -3989,11 +4281,10 @@ async function rankIssue(
   key,
   neighbour
 ) {
-  const board = currentBoard();
-  const previous = board.issues.slice();
-  placeIssue(
-    board,
-    board.issues.find(i => i.key === key),
+  const listed = listedBoard();
+  const undo = reorder(
+    listed,
+    key,
     neighbour
   );
   renderBoard();
@@ -4004,9 +4295,70 @@ async function rankIssue(
     );
     saveSnapshot();
   } catch (error) {
-    board.issues = previous;
-    if (currentBoard() === board) renderBoard();
+    undo();
+    if (listedBoard() === listed) renderBoard();
     flashError(`${key} could not be moved: ${error.message}`);
+  }
+}
+
+// Puts the issue next to its neighbour in what is listed, and returns how to put it back. The board orders
+// its issues; the backlog, the keys of each section.
+function reorder(
+  listed,
+  key,
+  neighbour
+) {
+  if (!listed.sections) {
+    const previous = listed.issues.slice();
+    placeIssue(
+      listed,
+      listed.issues.find(i => i.key === key),
+      neighbour
+    );
+    return () => { listed.issues = previous; };
+  }
+  const section = listed.sections.find(s => s.keys.includes(key));
+  const previous = section.keys.slice();
+  placeKey(
+    section.keys,
+    key,
+    neighbour
+  );
+  if (section.state === "ACTIVE") state.boardStale = true;
+  return () => { section.keys = previous; };
+}
+
+// Into a sprint or the backlog, right away; if Jira refuses, it goes back. Moved but not ranked: Jira's order
+// is read again rather than guessed.
+async function planIssue(
+  key,
+  target,
+  neighbour
+) {
+  const backlog = state.backlog;
+  const origin = backlog.sections.find(s => s.keys.includes(key));
+  const previous = [origin.keys.slice(), target.keys.slice()];
+  origin.keys.splice(origin.keys.indexOf(key), 1);
+  placeKey(
+    target.keys,
+    key,
+    neighbour
+  );
+  if (origin.state === "ACTIVE" || target.state === "ACTIVE") state.boardStale = true;
+  renderBoard();
+  try {
+    const answer = await write(
+      "/sprint",
+      { issue: key, sprint: target.id, ...neighbour }
+    );
+    if (answer.rankError) {
+      flashError(`${key} moved to ${target.name}, but not ranked: ${answer.rankError}`);
+      loadBacklog();
+    }
+  } catch (error) {
+    [origin.keys, target.keys] = previous;
+    if (state.backlog === backlog) renderBoard();
+    flashError(`${key} could not be moved to ${target.name}: ${error.message}`);
   }
 }
 
@@ -4113,6 +4465,21 @@ function placeIssue(
   board.issues.splice(neighbour.before ? at : at + 1, 0, issue);
 }
 
+function placeKey(
+  keys,
+  key,
+  neighbour
+) {
+  if (keys.includes(key)) keys.splice(keys.indexOf(key), 1);
+  // An empty sprint has no neighbour.
+  if (!neighbour) {
+    keys.push(key);
+    return;
+  }
+  const at = keys.indexOf(neighbour.before ?? neighbour.after);
+  keys.splice(neighbour.before ? at : at + 1, 0, key);
+}
+
 // The page's writes: always through this server, which builds the Jira request itself.
 async function write(
   path,
@@ -4186,7 +4553,7 @@ function assigneeHtml(
 
 function currentAssignee(key) {
   const fields = state.detail.get(key)?.data?.fields;
-  return fields ? fields.assignee?.name ?? null : currentBoard()?.issues.find(i => i.key === key)?.assignee ?? null;
+  return fields ? fields.assignee?.name ?? null : listedBoard()?.issues.find(i => i.key === key)?.assignee ?? null;
 }
 
 // People the page already knows, at no cost: me, the people of the open issue, the assignees of the loaded
@@ -4327,10 +4694,11 @@ async function assignIssue(
   user
 ) {
   const board = currentBoard();
-  const issue = board?.issues.find(i => i.key === key);
-  const previousIssue = issue && { assignee: issue.assignee, assigneeName: issue.assigneeName, avatar: issue.avatar };
+  // The issue may be listed twice: on the board of its sprint and in the backlog view.
+  const copies = [board, state.backlog].flatMap(listed => listed?.issues.filter(i => i.key === key) ?? []);
+  const previous = copies.map(issue => ({ assignee: issue.assignee, assigneeName: issue.assigneeName, avatar: issue.avatar }));
   const previousEntry = state.detail.get(key);
-  if (issue) Object.assign(issue, { assignee: user?.login ?? null, assigneeName: user?.name ?? null, avatar: user?.avatar ?? null });
+  for (const issue of copies) Object.assign(issue, { assignee: user?.login ?? null, assigneeName: user?.name ?? null, avatar: user?.avatar ?? null });
   if (previousEntry?.data?.fields) {
     const assignee = user && { name: user.login, displayName: user.name, avatarUrls: { "48x48": user.avatar } };
     remember({ ...previousEntry, data: { ...previousEntry.data, fields: { ...previousEntry.data.fields, assignee } } });
@@ -4348,7 +4716,7 @@ async function assignIssue(
     saveSnapshot();
     return true;
   } catch (error) {
-    if (issue) Object.assign(issue, previousIssue);
+    copies.forEach((issue, index) => Object.assign(issue, previous[index]));
     if (previousEntry) remember(previousEntry);
     if (currentBoard() === board) renderBoard();
     flashError(`${key} could not be assigned: ${error.message}`);
@@ -4495,8 +4863,8 @@ document.addEventListener("keydown", e => {
     // Shift: the one key that writes to Jira is not typed by accident, and a plain A is the attachments.
     e.preventDefault();
     openPicker();
-  } else if (!e.ctrlKey && !e.metaKey && !e.altKey && VIEWS.some(v => v.key === e.key)) {
-    setView(VIEWS.find(v => v.key === e.key).id);
+  } else if (!e.ctrlKey && !e.metaKey && !e.altKey && VIEWS.some(v => v.key === e.key.toLowerCase())) {
+    setView(VIEWS.find(v => v.key === e.key.toLowerCase()).id);
   } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "j" && (state.openKey || e.target.matches?.("#board .card"))) {
     // J for Jira: the issue in the detail, or the card with the focus, in full in Jira (new tab). Not Enter,
     // pressed without a thought: leaving for Jira must be deliberate.
@@ -4870,5 +5238,8 @@ const linkedIssue = params.get("issue") && issueKeyOf(
   CONFIG.jiraWeb
 );
 if (linkedIssue) openDetail(linkedIssue);
-sharedRefresh({ olderThan: STALE_ON_FOCUS_MS });
+// A refresh loads the backlog shown; a board fresh enough skips it, and the backlog is then read on its own.
+sharedRefresh({ olderThan: STALE_ON_FOCUS_MS }).then(() => {
+  if (state.view === BACKLOG_VIEW && !state.backlog) loadBacklog();
+});
 refreshLoad();

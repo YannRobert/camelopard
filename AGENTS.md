@@ -27,7 +27,7 @@ file lists what must be respected when changing it.
 - Listen on `127.0.0.1` only; `host_allowed()` on every route.
 - The `/jira/` relay only accepts `RELAYED_PREFIXES`. Only add a path the page reads, and never a prefix
   that would allow a write.
-- No JIRA write other than `PUT /rank`, `PUT /assignee` and `PUT /transition`, which require
+- No JIRA write other than `PUT /rank`, `PUT /assignee`, `PUT /transition` and `PUT /sprint`, which require
   `same_origin()` and build the body sent to JIRA themselves (`write_jira()`,
   `send_to_jira()`). A new write follows the same pattern: body built
   server-side from validated inputs, never a body relayed as is.

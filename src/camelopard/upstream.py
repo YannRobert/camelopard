@@ -43,8 +43,8 @@ class UpstreamPool:
             body=None
     ):
         """Returns (status, body, headers); a reused connection the upstream has closed in the meantime is
-        replaced once. Only for idempotent requests: GET, and the rank PUT (ranking A before B twice leaves
-        A before B). `origin` classifies the request in the counter (page, images, sync…)."""
+        replaced once. Only for idempotent requests: GET, the rank PUT (ranking A before B twice leaves
+        A before B), and a move to a sprint (moving it there twice leaves it there). `origin` classifies the request in the counter (page, images, sync…)."""
         target = urlsplit(url)
         path = target.path + ("?" + target.query if target.query else "")
         connection, reused = self._acquire(target)
