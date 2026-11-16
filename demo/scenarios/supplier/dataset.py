@@ -424,6 +424,8 @@ DESCRIPTIONS = {}
 # Issues per status, in the order of the main line: a board with something in every column.
 ISSUES_PER_STATUS = (30, 20, 18, 15, 15, 40, 18, 10, 12, 12, 25, 12, 25, 12, 10, 26)
 POINTS = (1, 2, 3, 5, 8, 13, None)
+# Longer than a page of the agile API (50): the backlog's labels are read in several calls.
+BACKLOG_SIZE = 70
 
 
 def _summary(
@@ -453,46 +455,79 @@ def _assignee(
     return rng.choice(REPORTERS)
 
 
-def _generate_issues():
+def _issue(
+        rng,
+        summaries,
+        status
+):
+    """One issue in the status given, its summary unlike those already taken."""
+    position = MAIN_LINE.index(status)
+    epic, _, labels, subjects = rng.choice(EPIC_THEMES)
+    kind = rng.choices(("Story", "Bug", "Task"), weights=(60, 25, 15))[0]
+    subject = rng.choice(subjects)
+    summary = _summary(rng, kind, subject)
+    while summary in summaries:
+        summary = _summary(rng, kind, subject)
+    summaries.add(summary)
+    flags = [flag for flag in FLAGS if rng.random() < (0.3 if flag == "regression" and kind == "Bug" else 0.06)]
+    checks = [check for check in REWORK if check in MAIN_LINE[1:position + 1]]
+    return dict(
+        summary=summary,
+        subject=subject,
+        type=kind,
+        priority=rng.choices(("Highest", "High", "Medium", "Low"), weights=(5, 25, 50, 20))[0],
+        status=status,
+        assignee=_assignee(rng, status),
+        epic=epic if rng.random() < 0.85 else None,
+        points=rng.choice(POINTS),
+        labels=sorted(rng.sample(labels, rng.randint(1, len(labels)))) + flags,
+        freshness=rng.choices(("recent", "yesterday", "older"), weights=(6, 18, 76))[0],
+        carried=rng.random() < 0.75,
+        reworked=tuple(rng.choice(checks) for _ in range(rng.choice((0, 0, 1, 1, 2, 3)))) if checks else (),
+    )
+
+
+def _generate_issues(summaries):
     rng = random.Random(SEED)
-    summaries = set()
-    issues = []
-    for status, count in zip(MAIN_LINE, ISSUES_PER_STATUS):
-        position = MAIN_LINE.index(status)
-        for _ in range(count):
-            epic, _, labels, subjects = rng.choice(EPIC_THEMES)
-            kind = rng.choices(("Story", "Bug", "Task"), weights=(60, 25, 15))[0]
-            subject = rng.choice(subjects)
-            summary = _summary(rng, kind, subject)
-            while summary in summaries:
-                summary = _summary(rng, kind, subject)
-            summaries.add(summary)
-            flags = [flag for flag in FLAGS if rng.random() < (0.3 if flag == "regression" and kind == "Bug" else 0.06)]
-            checks = [check for check in REWORK if check in MAIN_LINE[1:position + 1]]
-            issues.append(dict(
-                summary=summary,
-                subject=subject,
-                type=kind,
-                priority=rng.choices(("Highest", "High", "Medium", "Low"), weights=(5, 25, 50, 20))[0],
-                status=status,
-                assignee=_assignee(rng, status),
-                epic=epic if rng.random() < 0.85 else None,
-                points=rng.choice(POINTS),
-                labels=sorted(rng.sample(labels, rng.randint(1, len(labels)))) + flags,
-                freshness=rng.choices(("recent", "yesterday", "older"), weights=(6, 18, 76))[0],
-                carried=rng.random() < 0.75,
-                reworked=tuple(rng.choice(checks) for _ in range(rng.choice((0, 0, 1, 1, 2, 3)))) if checks else (),
-            ))
+    issues = [
+        _issue(
+            rng,
+            summaries,
+            status
+        )
+        for status, count in zip(MAIN_LINE, ISSUES_PER_STATUS)
+        for _ in range(count)
+    ]
     # Links and attachments need a name for the issue: a few dozen get one.
     for number, issue in enumerate(rng.sample(issues, 60)):
         issue["detailed"] = f"pax-{number}"
     return tuple(issues)
 
 
-ISSUES = _generate_issues()
+def _generate_backlog(summaries):
+    """What waits for a sprint: nothing started, nothing carried over, most of it still unassigned."""
+    # Its own draws: the sprint's issues stay the same whatever the size of the backlog.
+    rng = random.Random(f"{SEED}/backlog")
+    return tuple(
+        {
+            **_issue(
+                rng,
+                summaries,
+                MAIN_LINE[0]
+            ),
+            "freshness": "older",
+            "carried": False,
+        }
+        for _ in range(BACKLOG_SIZE)
+    )
+
+
+_SUMMARIES = set()
+ISSUES = _generate_issues(_SUMMARIES)
 # No sprint planned ahead: the supplier only plans the next sprint at the review.
 FUTURE_SPRINTS = ()
 FUTURE_ISSUES = ()
+BACKLOG_ISSUES = _generate_backlog(_SUMMARIES)
 _DETAILED = [issue["detailed"] for issue in ISSUES if issue.get("detailed")]
 LINKS = tuple(
     (_DETAILED[index], "blocks" if index % 3 == 0 else "relates to", _DETAILED[index + 1])

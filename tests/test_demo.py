@@ -2,6 +2,7 @@
 these tests say whether the demo still serves it."""
 import json
 import random
+import re
 import sys
 import tempfile
 import threading
@@ -165,6 +166,67 @@ class DemoJiraTest(unittest.TestCase):
         self.assertEqual(self.write("PUT", "rest/api/2/issue/FOL-101/assignee", {"name": "emma"})[0], 204)
         self.assertEqual(self.get("rest/api/2/issue/FOL-101?fields=assignee")["fields"]["assignee"]["name"], "emma")
 
+    def backlog_sections(self):
+        """Keys per section of Jira's backlog page, in rank order: the sprints not closed, then None, the backlog."""
+        page = self.get(f"rest/greenhopper/1.0/xboard/plan/backlog/data.json?rapidViewId={dataset.BOARD_ID}")
+        sprint_of = {issue: sprint["id"] for sprint in page["sprints"] for issue in sprint["issuesIds"]}
+        sections = {sprint["id"]: [] for sprint in page["sprints"]}
+        sections[None] = []
+        for issue in page["issues"]:
+            sections[sprint_of.get(issue["id"])].append(issue["key"])
+        return sections
+
+    def test_backlog_page_lists_the_sprints_not_closed_then_the_backlog(self):
+        page = self.get(f"rest/greenhopper/1.0/xboard/plan/backlog/data.json?rapidViewId={dataset.BOARD_ID}")
+        self.assertEqual(
+            [(sprint["id"], sprint["state"]) for sprint in page["sprints"]],
+            [(dataset.SPRINT_ID, "ACTIVE")] + [(sprint, "FUTURE") for sprint, _ in dataset.FUTURE_SPRINTS]
+        )
+        # Only the next sprint has its dates set.
+        self.assertIn("startDate", page["sprints"][1])
+        self.assertNotIn("startDate", page["sprints"][2])
+        self.assertIn(str(page["issues"][0]["epicId"]), page["entityData"]["epics"])
+        sections = self.backlog_sections()
+        self.assertEqual(sections[dataset.SPRINT_ID], self.board_keys())
+        self.assertEqual(len(sections[None]), len(dataset.BACKLOG_ISSUES))
+        labels = self.get(f"rest/agile/1.0/board/{dataset.BOARD_ID}/backlog?fields=labels&maxResults=50&startAt=0")
+        self.assertEqual([issue["key"] for issue in labels["issues"]], sections[None])
+        self.assertEqual(set(labels["issues"][0]["fields"]), {"labels"})
+        bugs = self.get(f"rest/agile/1.0/board/{dataset.BOARD_ID}/backlog?fields=issuetype&jql=issuetype%20%3D%20Bug")
+        self.assertEqual({issue["fields"]["issuetype"]["name"] for issue in bugs["issues"]}, {"Bug"})
+        self.assertLess(bugs["total"], labels["total"])
+
+    def test_an_issue_moves_to_a_sprint_and_back_to_the_backlog(self):
+        planned = dataset.FUTURE_SPRINTS[0][0]
+        before = self.backlog_sections()
+        # Carried over: the closed sprint it went through stays in its field.
+        carried = next(
+            issue["key"] for issue in self.jira.board.issues
+            if issue["sprints"] == [dataset.PREVIOUS_SPRINT_ID, dataset.SPRINT_ID]
+        )
+        self.assertEqual(self.write("POST", f"rest/agile/1.0/sprint/{planned}/issue", {"issues": [carried]})[0], 204)
+        self.assertNotIn(carried, self.board_keys())
+        self.assertIn(carried, self.backlog_sections()[planned])
+        issue = self.get(f"rest/api/2/issue/{carried}?expand=changelog")
+        sprints = issue["fields"][dataset.FIELDS["sprints"]]
+        self.assertEqual([re.search(r"\bid=(\d+)", sprint).group(1) for sprint in sprints], [str(dataset.PREVIOUS_SPRINT_ID), str(planned)])
+        moved = issue["changelog"]["histories"][-1]
+        self.assertEqual(moved["author"]["name"], dataset.ME)
+        self.assertEqual(
+            (moved["items"][0]["field"], moved["items"][0]["toString"]),
+            ("Sprint", f"{dataset.PREVIOUS_SPRINT_NAME}, {dataset.FUTURE_SPRINTS[0][1]}")
+        )
+        self.assertEqual(self.write("POST", "rest/agile/1.0/backlog/issue", {"issues": [carried]})[0], 204)
+        self.assertIn(carried, self.backlog_sections()[None])
+        # Out of the backlog into the active sprint, ranked next to a neighbour: it shows on the board there.
+        waiting = before[None][0]
+        first = self.board_keys()[0]
+        self.assertEqual(self.write("POST", f"rest/agile/1.0/sprint/{dataset.SPRINT_ID}/issue", {"issues": [waiting]})[0], 204)
+        self.assertEqual(self.write("PUT", "rest/agile/1.0/issue/rank", {"issues": [waiting], "rankBeforeIssue": first})[0], 204)
+        self.assertEqual(self.board_keys()[:2], [waiting, first])
+        status, body = self.write("POST", f"rest/agile/1.0/sprint/{dataset.PREVIOUS_SPRINT_ID}/issue", {"issues": [waiting]})
+        self.assertEqual((status, body["errorMessages"]), (400, ["Sprint does not exist."]))
+
     def test_simulated_colleagues_never_act_as_the_viewer(self):
         rng = random.Random(1)
         for _ in range(40):
@@ -231,6 +293,30 @@ class DemoScenariosTest(unittest.TestCase):
                     ),
                     list(scenario.MAIN_LINE[1:])
                 )
+
+    def test_every_scenario_has_a_backlog_out_of_its_sprints(self):
+        for name in run.scenarios():
+            with self.subTest(name):
+                scenario = run.load(name)
+                board = Board(
+                    "http://jira.test",
+                    scenario
+                )
+                page = board.backlog_data()
+                planned = {issue for sprint in page["sprints"] for issue in sprint["issuesIds"]}
+                waiting = [issue for issue in page["issues"] if issue["id"] not in planned]
+                self.assertEqual(len(waiting), len(scenario.BACKLOG_ISSUES))
+                self.assertTrue(waiting)
+                self.assertEqual({issue["statusId"] for issue in waiting}, {scenario.MAIN_LINE[0]})
+                # The agile API gives the same issues, by pages.
+                listed = board.sprint_issues(
+                    None,
+                    {"labels"},
+                    "",
+                    0,
+                    len(waiting) + 1
+                )
+                self.assertEqual([issue["key"] for issue in listed["issues"]], [issue["key"] for issue in waiting])
 
     def test_every_quick_filter_is_understood(self):
         for name in run.scenarios():

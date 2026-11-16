@@ -212,6 +212,27 @@ FUTURE_ISSUES = (
     dict(summary="Gift cards at checkout", type="Story", priority="Medium", status="1", assignee=None,
          epic="Checkout revamp", points=None, labels=["frontend", "backend"], freshness="older", sprint=25),
 )
+# The backlog, in rank order: what no sprint has taken yet, the top refined and estimated, the bottom less so.
+BACKLOG_ISSUES = (
+    dict(summary="Pay in three instalments", type="Story", priority="High", status="1", assignee=None,
+         epic="Payments v2", points=8, labels=["backend", "frontend"], freshness="older"),
+    dict(summary="Search by author's pen name", type="Story", priority="Medium", status="1", assignee=None,
+         epic="Search relevance", points=3, labels=["backend"], freshness="older"),
+    dict(summary="Order confirmation email shows the price without tax", type="Bug", priority="Medium",
+         status="1", assignee=None, epic=None, points=2, labels=["backend"], freshness="older"),
+    dict(summary="Offline reading list in the app", type="Story", priority="Medium", status="1", assignee=None,
+         epic="Mobile app", points=8, labels=["mobile"], freshness="older"),
+    dict(summary="Screen reader announces the basket total twice", type="Bug", priority="Low", status="1",
+         assignee=None, epic="Accessibility", points=1, labels=["frontend", "a11y"], freshness="older"),
+    dict(summary="Archive orders older than five years", type="Task", priority="Low", status="1",
+         assignee="chloe", epic=None, points=5, labels=["backend", "tech-debt"], freshness="older"),
+    dict(summary="Pre-order a book before its cover is known", type="Story", priority="Low", status="1",
+         assignee=None, epic=None, points=None, labels=["frontend"], freshness="older"),
+    dict(summary="Bookseller's picks on the home page", type="Story", priority="Low", status="1", assignee=None,
+         epic=None, points=None, labels=["frontend"], freshness="older"),
+    dict(summary="Apple Pay and Google Pay", type="Story", priority="Medium", status="1", assignee=None,
+         epic="Payments v2", points=None, labels=["mobile", "frontend"], freshness="older"),
+)
 
 # Descriptions in Jira's wiki markup (a small subset: the fake Jira renders it). Issues without one get a
 # description built from their type (default_description).

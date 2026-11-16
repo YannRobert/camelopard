@@ -19,7 +19,11 @@ ISSUE_PATH = re.compile(r"^/rest/api/2/issue/([A-Z][A-Z0-9]+-[0-9]+)\Z")
 ASSIGNEE_PATH = re.compile(r"^/rest/api/2/issue/([A-Z][A-Z0-9]+-[0-9]+)/assignee\Z")
 TRANSITIONS_PATH = re.compile(r"^/rest/api/2/issue/([A-Z][A-Z0-9]+-[0-9]+)/transitions\Z")
 SPRINT_ISSUES_PATH = re.compile(r"^/rest/agile/1\.0/board/[0-9]+/sprint/([0-9]+)/issue\Z")
+BACKLOG_ISSUES_PATH = re.compile(r"^/rest/agile/1\.0/board/[0-9]+/backlog\Z")
 ACTIVE_SPRINTS_PATH = re.compile(r"^/rest/agile/1\.0/board/[0-9]+/sprint\Z")
+# Moving an issue into a sprint: the sprint's own address, not its board's.
+SPRINT_MOVE_PATH = re.compile(r"^/rest/agile/1\.0/sprint/([0-9]+)/issue\Z")
+BACKLOG_MOVE_PATH = "/rest/agile/1.0/backlog/issue"
 ICON_PATH = re.compile(r"^/images/icons/demo/([a-z]+\.svg)\Z")
 ATTACHMENT_PATH = re.compile(r"^/secure/attachment/([0-9]+)/([\w.-]+)\Z")
 BROWSE_PATH = re.compile(r"^/browse/([A-Z][A-Z0-9]+-[0-9]+)\Z")
@@ -65,6 +69,8 @@ class FakeJiraHandler(BaseHTTPRequestHandler):
         try:
             if path == "/rest/greenhopper/1.0/xboard/work/allData.json":
                 self.send_json(200, board.all_data(first(query, "activeQuickFilters")))
+            elif path == "/rest/greenhopper/1.0/xboard/plan/backlog/data.json":
+                self.send_json(200, board.backlog_data())
             elif path == "/rest/greenhopper/1.0/rapidviewconfig/editmodel.json":
                 self.send_json(200, board.edit_model())
             elif path == "/rest/api/2/myself":
@@ -73,11 +79,12 @@ class FakeJiraHandler(BaseHTTPRequestHandler):
                 self.send_json(200, board.assignable(first(query, "username") or ""))
             elif ACTIVE_SPRINTS_PATH.match(path):
                 self.send_json(200, board.sprints(first(query, "state")))
-            elif SPRINT_ISSUES_PATH.match(path):
+            elif SPRINT_ISSUES_PATH.match(path) or BACKLOG_ISSUES_PATH.match(path):
+                sprint = SPRINT_ISSUES_PATH.match(path)
                 self.send_json(
                     200,
                     board.sprint_issues(
-                        int(SPRINT_ISSUES_PATH.match(path).group(1)),
+                        int(sprint.group(1)) if sprint else None,
                         field_list(query),
                         first(query, "jql") or "",
                         int(first(query, "startAt") or 0),
@@ -147,11 +154,19 @@ class FakeJiraHandler(BaseHTTPRequestHandler):
             self.not_served()
 
     def do_POST(self):
-        transitions = TRANSITIONS_PATH.match(urlsplit(self.path).path)
+        path = urlsplit(self.path).path
+        board = self.server.board
+        transitions = TRANSITIONS_PATH.match(path)
+        sprint = SPRINT_MOVE_PATH.match(path)
         if transitions:
-            self.write(lambda body: self.server.board.transition(
+            self.write(lambda body: board.transition(
                 transitions.group(1),
                 str(body["transition"]["id"])
+            ))
+        elif sprint or path == BACKLOG_MOVE_PATH:
+            self.write(lambda body: board.plan(
+                body["issues"][0],
+                int(sprint.group(1)) if sprint else None
             ))
         else:
             self.not_served()

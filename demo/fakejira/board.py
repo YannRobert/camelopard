@@ -1,7 +1,7 @@
 """State of the demo Jira: the sprint's issues, their history, and the changes made to them.
 
 Built once at startup from a scenario's dataset, every date placed relative to that moment, then changed by the page's
-writes (rank, assignee, transitions) and by the simulated colleagues. Answers in the shape of Jira Server's
+writes (rank, assignee, transitions, sprint) and by the simulated colleagues. Answers in the shape of Jira Server's
 JSON, limited to what Camelopard reads.
 """
 import html
@@ -99,7 +99,12 @@ class Board:
                 spec,
                 now
             )
-            for index, spec in enumerate(self.data.ISSUES + self.data.FUTURE_ISSUES)
+            for index, spec in enumerate(
+                self.data.ISSUES
+                + self.data.FUTURE_ISSUES
+                # After the others: an issue's key and content follow from its position, which must not move.
+                + tuple({**spec, "sprint": None} for spec in self.data.BACKLOG_ISSUES)
+            )
         ]
         self._link_issues()
 
@@ -143,8 +148,9 @@ class Board:
             "epic": self.epics[spec["epic"]] if spec["epic"] else None,
             "points": spec["points"],
             "labels": list(spec["labels"]),
+            # A sprint named None: the backlog, in no sprint.
             "sprints": (
-                [spec["sprint"]] if spec.get("sprint")
+                [sprint for sprint in (spec["sprint"],) if sprint] if "sprint" in spec
                 else [self.data.PREVIOUS_SPRINT_ID, self.data.SPRINT_ID] if spec.get("carried")
                 else [self.data.SPRINT_ID]
             ),
@@ -483,6 +489,40 @@ class Board:
                 datetime.now().astimezone()
             )
 
+    def plan(
+            self,
+            key,
+            sprint_id,
+            author=None
+    ):
+        """Moves an issue into a sprint not closed, or out of them into the backlog (None). The closed sprints
+        it went through stay in its field, as in Jira."""
+        author = author or self.data.ME
+        with self._lock:
+            issue = self._find(key)
+            names = self._sprint_names()
+            open_sprints = self._open_sprints()
+            if sprint_id is not None and sprint_id not in open_sprints:
+                raise JiraRefusal(["Sprint does not exist."])
+            previous = issue["sprints"]
+            planned = [sprint for sprint in previous if sprint not in open_sprints]
+            planned += [] if sprint_id is None else [sprint_id]
+            if planned == previous:
+                return
+            issue["sprints"] = planned
+            self._history(
+                issue,
+                author,
+                datetime.now().astimezone(),
+                [item(
+                    "Sprint",
+                    ", ".join(str(sprint) for sprint in previous) or None,
+                    ", ".join(names[sprint] for sprint in previous),
+                    ", ".join(str(sprint) for sprint in planned) or None,
+                    ", ".join(names[sprint] for sprint in planned)
+                )]
+            )
+
     def comment(
             self,
             key,
@@ -576,33 +616,65 @@ class Board:
                         "daysRemaining": working_days(now, self.sprint_end),
                     }],
                 },
-                "entityData": {
-                    "types": {
-                        type_id: {"typeName": name, "typeUrl": self._icon_url(file)}
-                        for type_id, (name, file) in self.data.TYPES.items()
-                    },
-                    "priorities": {
-                        priority_id: {"priorityName": name, "priorityUrl": self._icon_url(file)}
-                        for priority_id, (name, file) in self.data.PRIORITIES.items()
-                    },
-                    "statuses": {
-                        status_id: {"statusName": name, "status": self._status(status_id)}
-                        for status_id, (name, _) in self.data.STATUSES.items()
-                    },
-                    "epics": {
-                        str(epic["id"]): {
-                            "epicField": {
-                                "id": "customfield_10008",
-                                "label": "Epic",
-                                "epicKey": epic["key"],
-                                "text": epic["name"],
-                                "epicColor": epic["color"],
-                            },
-                        }
-                        for epic in self.epics.values()
-                    },
-                },
+                "entityData": self._entities(),
             }
+
+    def backlog_data(self):
+        """rest/greenhopper/1.0/xboard/plan/backlog/data.json: Jira's backlog page in one call. Every issue of
+        the sprints not closed and of the backlog, in rank order; each sprint lists the ids of its own."""
+        with self._lock:
+            sprints = [{
+                "id": self.data.SPRINT_ID,
+                "name": self.data.SPRINT_NAME,
+                "state": "ACTIVE",
+                "goal": self.data.SPRINT_GOAL,
+                "startDate": self.sprint_start.strftime(BOARD_DATE),
+                "endDate": self.sprint_end.strftime(BOARD_DATE),
+            }]
+            for sprint_id, name, dates in self._future_sprints():
+                sprints.append({
+                    "id": sprint_id,
+                    "name": name,
+                    "state": "FUTURE",
+                    **{field: datetime.fromisoformat(value).strftime(BOARD_DATE) for field, value in dates.items()},
+                })
+            for sprint in sprints:
+                sprint["issuesIds"] = [int(issue["id"]) for issue in self.issues if sprint["id"] in issue["sprints"]]
+            return {
+                "rapidViewId": self.data.BOARD_ID,
+                "issues": [self._board_issue(issue) for issue in self.issues],
+                "sprints": sprints,
+                "entityData": self._entities(),
+            }
+
+    def _entities(self):
+        """The types, priorities, statuses and epics the issues of the board and of the backlog refer to."""
+        return {
+            "types": {
+                type_id: {"typeName": name, "typeUrl": self._icon_url(file)}
+                for type_id, (name, file) in self.data.TYPES.items()
+            },
+            "priorities": {
+                priority_id: {"priorityName": name, "priorityUrl": self._icon_url(file)}
+                for priority_id, (name, file) in self.data.PRIORITIES.items()
+            },
+            "statuses": {
+                status_id: {"statusName": name, "status": self._status(status_id)}
+                for status_id, (name, _) in self.data.STATUSES.items()
+            },
+            "epics": {
+                str(epic["id"]): {
+                    "epicField": {
+                        "id": "customfield_10008",
+                        "label": "Epic",
+                        "epicKey": epic["key"],
+                        "text": epic["name"],
+                        "epicColor": epic["color"],
+                    },
+                }
+                for epic in self.epics.values()
+            },
+        }
 
     def edit_model(self):
         """rest/greenhopper/1.0/rapidviewconfig/editmodel.json: the board's name and quick filters."""
@@ -649,6 +721,16 @@ class Board:
                 }
             yield sprint_id, name, dates
 
+    def _open_sprints(self):
+        return {self.data.SPRINT_ID, *(sprint_id for sprint_id, _ in self.data.FUTURE_SPRINTS)}
+
+    def _sprint_names(self):
+        return {
+            self.data.PREVIOUS_SPRINT_ID: self.data.PREVIOUS_SPRINT_NAME,
+            self.data.SPRINT_ID: self.data.SPRINT_NAME,
+            **dict(self.data.FUTURE_SPRINTS),
+        }
+
     def sprint_issues(
             self,
             sprint_id,
@@ -657,12 +739,15 @@ class Board:
             start,
             size
     ):
-        """rest/agile/1.0/board/<id>/sprint/<id>/issue: one page of the sprint's issues, in rank order,
+        """rest/agile/1.0/board/<id>/sprint/<id>/issue, or rest/agile/1.0/board/<id>/backlog when the sprint
+        is None: one page of the sprint's issues, or of those in no sprint that is not closed, in rank order,
         narrowed by the JQL of a quick filter."""
         with self._lock:
+            open_sprints = self._open_sprints()
             issues = [
                 issue for issue in self.issues
-                if sprint_id in issue["sprints"] and (not jql or self._matches(issue, jql))
+                if (sprint_id in issue["sprints"] if sprint_id else not open_sprints & set(issue["sprints"]))
+                and (not jql or self._matches(issue, jql))
             ]
             page = []
             for issue in issues[start:start + size]:

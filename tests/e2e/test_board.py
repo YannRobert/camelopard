@@ -204,6 +204,60 @@ class BoardTest(unittest.TestCase):
         expect(self.page.locator("#sprint-name")).to_have_text(name)
         expect(self.cards()).to_have_count(len(planned))
 
+    def backlog_rows(self, section):
+        return self.page.locator(f'#backlog .sprint-section[data-section="{section}"] .row')
+
+    def test_the_backlog_lists_the_sprints_then_the_backlog_and_plans_an_issue(self):
+        board = self.jira.board
+        sprint_id, name = dataset.FUTURE_SPRINTS[0]
+        waiting = [issue["key"] for issue in board.issues if not issue["sprints"]]
+        planned = [issue["key"] for issue in board.issues if sprint_id in issue["sprints"]]
+        self.page.keyboard.press("b")
+        expect(self.page.locator("#backlog .sprint-section .name")).to_have_text(
+            [dataset.SPRINT_NAME, *(sprint for _, sprint in dataset.FUTURE_SPRINTS), "Backlog"]
+        )
+        # The backlog is open, the sprints folded: what is left to plan shows first.
+        expect(self.backlog_rows("backlog")).to_have_count(len(waiting))
+        expect(self.backlog_rows(sprint_id)).to_have_count(0)
+        self.page.locator(f'#backlog [data-fold="{sprint_id}"]').click()
+        expect(self.backlog_rows(sprint_id)).to_have_count(len(planned))
+        # Put back afterwards: the other scenarios read the same Jira.
+        self.addCleanup(
+            board.rank,
+            waiting[0],
+            before=waiting[1]
+        )
+        self.addCleanup(
+            board.plan,
+            waiting[0],
+            None
+        )
+        grip = self.backlog_rows("backlog").first.locator(".grip").bounding_box()
+        target = self.backlog_rows(sprint_id).nth(1).bounding_box()
+        self.page.mouse.move(
+            grip["x"] + grip["width"] / 2,
+            grip["y"] + grip["height"] / 2
+        )
+        self.page.mouse.down()
+        # In steps: the drag only starts once the pointer has moved far enough, and follows it from there.
+        self.page.mouse.move(
+            target["x"] + target["width"] / 2,
+            target["y"] + target["height"] / 4,
+            steps=12
+        )
+        with self.page.expect_response(lambda response: response.url.endswith("/sprint")) as answer:
+            self.page.mouse.up()
+        self.assertEqual(answer.value.json(), {"moved": waiting[0], "rankError": None})
+        expect(self.backlog_rows("backlog")).to_have_count(len(waiting) - 1)
+        expect(self.page.locator(f'#backlog .sprint-section[data-section="{sprint_id}"] .n')).to_contain_text(f"{len(planned) + 1} issues")
+        # Jira holds it in the sprint, ranked where it was dropped: before the second issue.
+        in_jira = [issue["key"] for issue in board.issues if sprint_id in issue["sprints"]]
+        self.assertEqual(in_jira, [planned[0], waiting[0], *planned[1:]])
+        self.assertEqual(self.backlog_rows(sprint_id).evaluate_all("rows => rows.map(row => row.dataset.key)"), in_jira)
+        # Hovering an issue the local copy does not hold is answered 404, which the browser logs: the
+        # copy only follows the active sprint.
+        self.errors[:] = [error for error in self.errors if "404 (Not Found)" not in error]
+
     def test_a_sprint_started_since_the_settings_were_read_loads(self):
         # Settings saved while the active sprint was still planned, and no copy of its board: what a tab
         # left open holds once the next sprint has started.

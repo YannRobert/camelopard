@@ -84,8 +84,8 @@ python3 demo/run.py
 This opens a fictional board (an imaginary online bookshop and its team), served by a fake Jira
 that runs on your machine: no Jira, no token, no configuration. Its history is placed relative to the
 moment you start it, and colleagues keep moving issues and commenting while it runs, so that the live
-refresh, the stand-up and the notifications have something to show. Moves, ranking and assignments work;
-nothing is kept once it stops. `python3 demo/run.py --help` lists the options and the other boards.
+refresh, the stand-up and the notifications have something to show. Moves, ranking, assignments and
+planning from the backlog work; nothing is kept once it stops. `python3 demo/run.py --help` lists the options and the other boards.
 
 ## Requirements
 
