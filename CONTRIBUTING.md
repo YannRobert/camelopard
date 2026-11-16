@@ -44,6 +44,10 @@ python3 -m playwright install chromium
 python3 -m unittest tests.e2e.test_board
 ```
 
+The website's screenshots are taken on the demo boards, with the same tools, by
+`python3 demo/screenshots.py <directory>`: take them again when a change shows in them
+(`--list` names them, `--only` takes some).
+
 A pull request is merged once CI passes on Linux, macOS and Windows and in the browser. For a change to
 the page or to the sync, also check the board, the detail panel and the `GET /stats` counter by hand.
 

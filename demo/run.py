@@ -60,26 +60,19 @@ def main():
         )
     except OSError as error:
         sys.exit(f"Port {args.jira_port} unavailable for the fake Jira ({error.strerror}): try --jira-port.")
-    config_file = SCENARIOS_DIR / args.scenario / "config.json"
     print(f"Demo Jira: {jira.base_url}", flush=True)
     if args.jira_only:
+        config_file = SCENARIOS_DIR / args.scenario / "config.json"
         print(f"Camelopard: JIRA_PAT={DEMO_TOKEN} python3 -m camelopard --config {config_file} --jira-host {jira.base_url}")
         wait_forever()
         return
     mirror_dir = tempfile.mkdtemp(prefix="camelopard-demo-")
-    command = [
-        sys.executable, "-m", "camelopard",
-        "--config", str(config_file),
-        "--jira-host", jira.base_url,
-        "--port", str(args.port),
-        "--mirror-dir", mirror_dir,
-    ]
-    command += [] if args.no_open else ["--open"]
-    command += ["--quiet"] if args.quiet else []
-    camelopard = subprocess.Popen(
-        command,
-        cwd=str(SRC_DIR),
-        env={**os.environ, "JIRA_PAT": DEMO_TOKEN}
+    camelopard = start_camelopard(
+        args.scenario,
+        jira.base_url,
+        args.port,
+        mirror_dir,
+        ([] if args.no_open else ["--open"]) + (["--quiet"] if args.quiet else [])
     )
     # Stopped by kill rather than Ctrl+C: Camelopard would otherwise outlive the fake Jira it reads.
     signal.signal(
@@ -99,6 +92,28 @@ def main():
             mirror_dir,
             ignore_errors=True
         )
+
+
+def start_camelopard(
+        scenario,
+        jira_url,
+        port,
+        mirror_dir,
+        options=()
+):
+    """Camelopard as a process of its own, on a scenario's configuration and pointed at its fake Jira."""
+    return subprocess.Popen(
+        [
+            sys.executable, "-m", "camelopard",
+            "--config", str(SCENARIOS_DIR / scenario / "config.json"),
+            "--jira-host", jira_url,
+            "--port", str(port),
+            "--mirror-dir", mirror_dir,
+            *options,
+        ],
+        cwd=str(SRC_DIR),
+        env={**os.environ, "JIRA_PAT": DEMO_TOKEN}
+    )
 
 
 def scenarios():
