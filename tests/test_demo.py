@@ -94,7 +94,9 @@ class DemoJiraTest(unittest.TestCase):
 
     def test_history_feeds_the_activity_and_the_stand_up(self):
         self.mirror.sync_board()
-        activity = self.mirror.activity(int(time.time() * 1000) - 3 * DAY_MS)
+        # A week back: it holds working days whenever the tests run, where three days back from a Monday
+        # evening only reach the weekend, when nobody comments.
+        activity = self.mirror.activity(int(time.time() * 1000) - 7 * DAY_MS)
         kinds = {change["kind"] for issue in activity for change in issue["changes"]}
         self.assertEqual(kinds, {"status", "assignee", "comment"})
 
