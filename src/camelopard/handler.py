@@ -604,7 +604,7 @@ def relay_allowed(relayed):
     if not relayed.startswith(RELAYED_PREFIXES):
         return False
     # Only the path: a ".." in the query string climbs nothing, and may be a legitimate search.
-    path = relayed.split("?", 1)[0]
+    path = relayed.partition("?")[0]
     for _ in range(RELAY_DECODE_ROUNDS):
         if ".." in path:
             return False
