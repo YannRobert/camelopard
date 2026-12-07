@@ -3,6 +3,16 @@ from unittest import mock
 
 from camelopard.meter import RequestMeter
 
+# The monotonic clock counts seconds with their fractions, from an arbitrary point.
+CLOCK = 0.5
+
+
+def at(seconds):
+    return mock.patch(
+        "camelopard.meter.time.monotonic",
+        return_value=CLOCK + seconds
+    )
+
 
 class RequestMeterTest(unittest.TestCase):
 
@@ -25,6 +35,26 @@ class RequestMeterTest(unittest.TestCase):
         )
         self.assertEqual(snapshot["sinceStart"], 3)
 
+    def test_requests_exactly_a_window_old_still_count(self):
+        meter = RequestMeter()
+        with at(0):
+            meter.record("sync")
+        with at(600):
+            meter.record("page")
+        with at(840):
+            meter.record("page")
+        with at(900):
+            meter.record("page")
+            snapshot = meter.snapshot()
+        self.assertEqual(
+            snapshot["windows"],
+            {
+                "1m": {"total": 2, "byOrigin": {"page": 2}},
+                "5m": {"total": 3, "byOrigin": {"page": 3}},
+                "15m": {"total": 4, "byOrigin": {"sync": 1, "page": 3}},
+            }
+        )
+
     def test_forgets_after_fifteen_minutes(self):
         meter = RequestMeter()
         with mock.patch("camelopard.meter.time.monotonic", return_value=0):
@@ -33,6 +63,21 @@ class RequestMeterTest(unittest.TestCase):
             snapshot = meter.snapshot()
         self.assertEqual(snapshot["windows"]["15m"]["total"], 0)
         self.assertEqual(snapshot["sinceStart"], 1)
+
+    def test_nothing_sent_yet_counts_zero(self):
+        with mock.patch(
+                "camelopard.meter.time.time",
+                return_value=1764000000.25
+        ):
+            meter = RequestMeter()
+        with at(0):
+            snapshot = meter.snapshot()
+        empty = {"total": 0, "byOrigin": {}}
+        # startedAt in milliseconds: what the page's Date takes.
+        self.assertEqual(
+            snapshot,
+            {"windows": {"1m": empty, "5m": empty, "15m": empty}, "sinceStart": 0, "startedAt": 1764000000250}
+        )
 
     def test_summary_keeps_only_the_totals(self):
         meter = RequestMeter()

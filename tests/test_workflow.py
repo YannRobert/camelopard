@@ -1,6 +1,8 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from camelopard.constants import MAX_TRANSITION_STEPS
 from camelopard.workflow import Workflows, workflow_of
@@ -92,6 +94,17 @@ class WorkflowsTest(unittest.TestCase):
             "3",
             transitions("2")
         ))
+        self.workflows.learn(
+            "XYZ/10",
+            {"id": "5"},
+            transitions("6")
+        )
+        self.assertIsNone(self.workflows.route(
+            "ABC/10",
+            "1",
+            "6",
+            transitions("5")
+        ))
 
     def test_path_goes_round_the_workflow(self):
         # A → B → C → D → A: from C, B is only reached through D then A.
@@ -108,30 +121,27 @@ class WorkflowsTest(unittest.TestCase):
         )
 
     def test_status_changes_of_the_history_are_learned(self):
+        # Parsed from JSON, as Jira sends it: the field names are then not the strings written in the code.
         self.workflows.learn_history(
             "ABC/10",
-            [
-                {"items": [{"field": "status", "from": "2", "fromString": "S2", "to": "3", "toString": "S3"}]},
+            json.loads("""[
+                {"items": [{"field": "status", "from": "10002", "fromString": "S2", "to": "10003", "toString": "S3"}]},
+                {"items": [{"field": "status", "from": "10003", "fromString": "S3", "to": "10001", "toString": "S1"}]},
+                {"items": [{"field": "status", "from": "10003", "fromString": "S3", "to": "10003", "toString": "S3"}]},
                 {"items": [{"field": "assignee", "from": "alice", "to": "bob"}]},
-                {"items": [{"field": "status", "from": "3", "fromString": "S3", "to": "3", "toString": "S3"}]},
-            ]
+                {"items": [{"field": "Sprint", "from": "10003", "to": "10004"}]},
+                {"items": [{"field": "timeestimate", "from": "10003", "to": "10005"}]}
+            ]""")
         )
         self.assertEqual(
-            self.workflows.route(
+            self.workflows.routes(
                 "ABC/10",
                 "1",
-                "3",
-                transitions("2")
+                transitions("10002")
             ),
-            ["2", "3"]
+            {"10002": ["10002"], "10003": ["10002", "10003"], "10001": ["10002", "10003", "10001"]}
         )
-        self.assertEqual(self.workflows.name("2"), "S2")
-        self.assertIsNone(self.workflows.route(
-            "ABC/10",
-            "1",
-            "alice",
-            transitions("2")
-        ))
+        self.assertEqual(self.workflows.name("10002"), "S2")
 
     def test_other_issue_types_of_the_project_fill_the_gaps(self):
         self.learn("2", "3")
@@ -172,6 +182,12 @@ class WorkflowsTest(unittest.TestCase):
             ),
             ["2", "3"]
         )
+
+    def test_learning_nothing_new_leaves_the_file_alone(self):
+        self.learn("2", "3")
+        with mock.patch("camelopard.workflow.write_json") as write_json:
+            self.learn("2", "3")
+        write_json.assert_not_called()
 
     def test_status_names_are_remembered(self):
         self.learn("2", "3")
