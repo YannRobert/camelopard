@@ -95,7 +95,7 @@ class IssueMirror:
             state = self._read_state()
             now = time.time()
             # Field list changed: existing copies lack the new fields, so the pass is a full one.
-            full = now - state.get("fullSyncAt", 0) > FULL_SYNC_INTERVAL_S or state.get("fields") != self._signature
+            full = state.get("fields") != self._signature or now - state["fullSyncAt"] > FULL_SYNC_INTERVAL_S
             # Active sprints rarely change: the frequent passes reuse those of the last regular one.
             if refresh_sprints or full or "sprints" not in state:
                 state["sprints"] = [sprint["id"] for sprint in self._jira.get_json(
