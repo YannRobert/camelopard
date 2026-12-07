@@ -1,1 +1,107 @@
-[]
+[
+  {
+    "module": "app",
+    "operator": "core/ReplaceComparisonOperator_NotEq_Gt",
+    "line": "allow_reuse_address = os.name != \"nt\"",
+    "mutant": "allow_reuse_address = os.name > \"nt\"",
+    "why": "os.name is \"posix\" or \"nt\": \"posix\" > \"nt\" and \"nt\" != \"nt\" are both false only for \"nt\"."
+  },
+  {
+    "module": "app",
+    "operator": "core/ReplaceComparisonOperator_NotEq_IsNot",
+    "line": "allow_reuse_address = os.name != \"nt\"",
+    "mutant": "allow_reuse_address = os.name is not \"nt\"",
+    "why": "os.name comes from a literal in os.py, interned like the one here: identity and equality agree."
+  },
+  {
+    "module": "app",
+    "operator": "core/ReplaceComparisonOperator_NotEq_GtE",
+    "line": "allow_reuse_address = os.name != \"nt\"",
+    "mutant": "allow_reuse_address = os.name >= \"nt\"",
+    "why": "Differs only on Windows, where this job does not run: there test_port_taken catches it (the windows-latest tests job)."
+  },
+  {
+    "module": "paths",
+    "operator": "core/ReplaceComparisonOperator_Eq_GtE",
+    "line": "if sys.platform == \"win32\":",
+    "mutant": "if sys.platform >= \"win32\":",
+    "why": "No sys.platform value sorts after \"win32\" (aix, android, cygwin, darwin, emscripten, freebsd, ios, linux, wasi): in config_dir and cache_dir alike."
+  },
+  {
+    "module": "upstream",
+    "operator": "core/ReplaceComparisonOperator_Eq_GtE",
+    "line": "secure = target.scheme == \"https\"",
+    "mutant": "secure = target.scheme >= \"https\"",
+    "why": "urlsplit lowercases the scheme and only http or https reach Jira; \"http\" < \"https\"."
+  },
+  {
+    "module": "upstream",
+    "operator": "core/ReplaceComparisonOperator_Lt_NotEq",
+    "line": "if len(idle) < UPSTREAM_MAX_IDLE_PER_HOST:",
+    "mutant": "if len(idle) != UPSTREAM_MAX_IDLE_PER_HOST:",
+    "why": "The idle list grows one at a time under the lock and stops at the cap: it never exceeds it, where < and != would differ."
+  },
+  {
+    "module": "upstream",
+    "operator": "core/ReplaceComparisonOperator_Lt_IsNot",
+    "line": "if len(idle) < UPSTREAM_MAX_IDLE_PER_HOST:",
+    "mutant": "if len(idle) is not UPSTREAM_MAX_IDLE_PER_HOST:",
+    "why": "Same as !=: small ints are cached, so is not agrees with != at every length the list reaches."
+  },
+  {
+    "module": "files",
+    "operator": "core/ReplaceBinaryOperator_Sub_BitXor",
+    "line": "for _ in range(REPLACE_ATTEMPTS - 1):",
+    "mutant": "for _ in range(REPLACE_ATTEMPTS ^ 1):",
+    "why": "REPLACE_ATTEMPTS is 5, and 5 ^ 1 == 5 - 1."
+  },
+  {
+    "module": "meter",
+    "operator": "core/NumberReplacer",
+    "line": "windows[f\"{window_s // 60}m\"] = window",
+    "mutant": "windows[f\"{window_s // 59}m\"] = window",
+    "why": "60, 300 and 900 divided by 59 still give 1, 5 and 15: the same keys."
+  },
+  {
+    "module": "workflow",
+    "operator": "core/ReplaceComparisonOperator_Eq_GtE",
+    "line": "if len(paths[status]) == MAX_TRANSITION_STEPS:",
+    "mutant": "if len(paths[status]) >= MAX_TRANSITION_STEPS:",
+    "why": "A path never grows past the maximum: a status reached at it is never expanded."
+  },
+  {
+    "module": "workflow",
+    "operator": "core/ReplaceComparisonOperator_Eq_Is",
+    "line": "if len(paths[status]) == MAX_TRANSITION_STEPS:",
+    "mutant": "if len(paths[status]) is MAX_TRANSITION_STEPS:",
+    "why": "Small ints are cached: is agrees with == for every length a path reaches."
+  },
+  {
+    "module": "workflow",
+    "operator": "core/ReplaceComparisonOperator_Eq_Is",
+    "line": "edges = [str(t[\"to\"][\"id\"]) for t in live] if status == start else graph.get(status, {})",
+    "mutant": "edges = [str(t[\"to\"][\"id\"]) for t in live] if status is start else graph.get(status, {})",
+    "why": "The start is the very object queued first, and is never queued again."
+  },
+  {
+    "module": "workflow",
+    "operator": "core/ReplaceComparisonOperator_NotEq_IsNot",
+    "line": "if item.get(\"field\") == \"status\" and item.get(\"from\") and item.get(\"to\") and item[\"from\"] != item[\"to\"]:",
+    "mutant": "if item.get(\"field\") == \"status\" and item.get(\"from\") and item.get(\"to\") and item[\"from\"] is not item[\"to\"]:",
+    "why": "A move to the same status only adds an edge from a status to itself, which no path uses, and that status's own name."
+  },
+  {
+    "module": "workflow",
+    "operator": "core/ReplaceContinueWithBreak",
+    "line": "continue",
+    "mutant": "break",
+    "why": "The search goes level by level: once a status at the maximum depth is dequeued, every one still queued is at it too, and skipped anyway."
+  },
+  {
+    "module": "workflow",
+    "operator": "core/NumberReplacer",
+    "line": "return f\"{issue['key'].rsplit('-', 1)[0]}/{issue['fields']['issuetype']['id']}\"",
+    "mutant": "return f\"{issue['key'].rsplit('-', 2)[0]}/{issue['fields']['issuetype']['id']}\"",
+    "why": "A Jira project key has no hyphen: an issue key has exactly one, and both splits give the same project."
+  }
+]
