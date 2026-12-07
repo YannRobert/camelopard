@@ -1,3 +1,6 @@
+import contextlib
+import http.client
+import io
 import tempfile
 import time
 import unittest
@@ -5,7 +8,8 @@ from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 from camelopard.constants import ACTIVITY_COMMENT_LENGTH, BASE_DETAIL_FIELDS, WATCH_TTL_S
-from camelopard.mirror import IssueMirror, detail_fields, issue_changes, slim_history
+from camelopard.jira import JiraError
+from camelopard.mirror import IssueMirror, detail_fields, issue_changes, run_background_sync, slim_history
 from tests.fakes import FakeJira
 
 HISTORY = {
@@ -218,6 +222,21 @@ class IncrementalPassTest(unittest.TestCase):
         )
         self.assertEqual(restarted.labels()["ABC-1"], ["front"])
 
+    def test_unreadable_copy_left_out_of_the_index(self):
+        # A copy cut short (disk full, process killed) is skipped rather than failing every board refresh.
+        (self.mirror._issues / "ABC-3.json").write_text(
+            "{",
+            encoding="utf-8"
+        )
+        restarted = IssueMirror(
+            self.directory.name,
+            self.jira,
+            42,
+            BASE_DETAIL_FIELDS
+        )
+        self.assertEqual(restarted.labels(), {"ABC-1": [], "ABC-2": []})
+        self.assertEqual(set(restarted.reporters()), {"ABC-1", "ABC-2"})
+
     def test_reporters_of_the_local_copy(self):
         self.assertEqual(self.mirror.reporters(), {"ABC-1": None, "ABC-2": None})
         self.jira.issues[0] = {
@@ -346,6 +365,225 @@ class ActivityTest(unittest.TestCase):
         self.assertEqual(len(issue["changes"]), 4)
         self.assertEqual(mirror.activity(self.TEN + 7_200_000), [])
         self.assertEqual(jira.paths, [])
+
+    def test_issue_updated_without_a_shown_change_is_left_out(self):
+        # Only a description edit: the issue counts as updated, yet has nothing the activity shows.
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        edited = {
+            "key": "ABC-3",
+            "fields": {"updated": "2026-01-02T11:00:00.000+0100"},
+            "changelog": {"histories": [{
+                "author": {"name": "alice"},
+                "created": "2026-01-02T11:00:00.000+0100",
+                "items": [{"field": "description", "fromString": "a", "toString": "b"}],
+            }]},
+        }
+        mirror = IssueMirror(
+            directory.name,
+            FakeJira([edited, self.ISSUE]),
+            42,
+            BASE_DETAIL_FIELDS
+        )
+        mirror.sync_board()
+        self.assertEqual(mirror.recently_updated(10 ** 9).keys(), {"ABC-1", "ABC-3"})
+        self.assertEqual([issue["key"] for issue in mirror.activity(self.TEN)], ["ABC-1"])
+
+
+class StopLoop(Exception):
+    pass
+
+
+class LoopMirror:
+    """Stands in for IssueMirror in the background loop: each pass takes pass_s on the fake clock and returns
+    the next of results (a count, or an exception to raise)."""
+
+    def __init__(
+            self,
+            clock,
+            results,
+            watched,
+            watch_interval_s=30
+    ):
+        self.clock = clock
+        self.results = list(results)
+        self.watched_answers = list(watched)
+        self.watch_interval_s = watch_interval_s
+        self.passes = []
+        self.pass_s = 1.5
+
+    def watched(self):
+        return self.watched_answers.pop(0)
+
+    def sync_board(self, refresh_sprints=True):
+        self.passes.append(refresh_sprints)
+        self.clock.now += self.pass_s
+        result = self.results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+class Clock:
+    """time.monotonic and time.sleep of the loop: sleeping moves the clock, and the sleeps-th sleep ends the
+    loop."""
+
+    def __init__(self, sleeps):
+        self.now = 1000.0
+        self.sleeps = sleeps
+        self.slept = []
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+        if len(self.slept) == self.sleeps:
+            raise StopLoop
+
+
+class BackgroundSyncTest(unittest.TestCase):
+
+    def run_loop(
+            self,
+            mirror,
+            clock,
+            interval_s,
+            quiet=False
+    ):
+        output = io.StringIO()
+        with mock.patch("camelopard.mirror.time.monotonic", lambda: clock.now), mock.patch(
+                "camelopard.mirror.time.sleep",
+                clock.sleep
+        ), contextlib.redirect_stdout(output), self.assertRaises(StopLoop):
+            run_background_sync(
+                mirror,
+                interval_s,
+                quiet
+            )
+        return output.getvalue().splitlines()
+
+    def test_regular_passes_refresh_the_sprints_and_are_logged(self):
+        clock = Clock(sleeps=2)
+        mirror = LoopMirror(
+            clock,
+            results=[3, 0],
+            watched=[]
+        )
+        lines = self.run_loop(
+            mirror,
+            clock,
+            interval_s=10
+        )
+        self.assertEqual(mirror.passes, [True, True])
+        self.assertEqual(lines, ["[mirror] 3 issue(s) synced in 1.5 s", "[mirror] 0 issue(s) synced in 1.5 s"])
+        self.assertEqual(clock.slept, [10, 10])
+
+    def test_between_regular_passes_only_a_watched_board_is_synced(self):
+        # interval 100 s, watch every 30 s, 1.5 s a pass: wakes at 0 (regular), 31.5 (unwatched: skipped),
+        # 61.5 (watched), 93 (watched), then 124.5 (regular: the interval elapsed).
+        clock = Clock(sleeps=5)
+        mirror = LoopMirror(
+            clock,
+            results=[1, 0, 2, 4],
+            watched=[False, True, True]
+        )
+        lines = self.run_loop(
+            mirror,
+            clock,
+            interval_s=100
+        )
+        self.assertEqual(mirror.passes, [True, False, False, True])
+        self.assertEqual(clock.slept, [30, 30, 30, 30, 30])
+        # A frequent pass that found nothing stays silent.
+        self.assertEqual(
+            lines,
+            [
+                "[mirror] 1 issue(s) synced in 1.5 s",
+                "[mirror] 2 issue(s) synced in 1.5 s",
+                "[mirror] 4 issue(s) synced in 1.5 s",
+            ]
+        )
+        self.assertEqual(mirror.watched_answers, [])
+
+    def test_the_regular_interval_counts_from_the_last_regular_pass(self):
+        # interval 60 s, watch every 30 s: the frequent pass at 30 s must not push back the regular one at 60 s.
+        clock = Clock(sleeps=3)
+        mirror = LoopMirror(
+            clock,
+            results=[0, 0, 0],
+            watched=[True]
+        )
+        mirror.pass_s = 0
+        self.run_loop(
+            mirror,
+            clock,
+            interval_s=60
+        )
+        self.assertEqual(mirror.passes, [True, False, True])
+
+    def test_quiet_logs_no_pass(self):
+        clock = Clock(sleeps=2)
+        mirror = LoopMirror(
+            clock,
+            results=[3, 5],
+            watched=[True]
+        )
+        lines = self.run_loop(
+            mirror,
+            clock,
+            interval_s=60,
+            quiet=True
+        )
+        self.assertEqual(mirror.passes, [True, False])
+        self.assertEqual(lines, [])
+
+    def test_failed_pass_is_logged_and_the_loop_goes_on(self):
+        failures = [
+            OSError("network down"),
+            http.client.RemoteDisconnected("closed"),
+            JiraError("HTTP 503"),
+            ValueError("bad JSON"),
+            KeyError("issues"),
+        ]
+        clock = Clock(sleeps=len(failures) + 1)
+        mirror = LoopMirror(
+            clock,
+            results=[*failures, 2],
+            watched=[]
+        )
+        lines = self.run_loop(
+            mirror,
+            clock,
+            interval_s=1,
+            quiet=True
+        )
+        # Even quiet, a failure is reported: the board would otherwise go stale without a word.
+        self.assertEqual(
+            lines,
+            [
+                "[mirror] sync failed: network down",
+                "[mirror] sync failed: closed",
+                "[mirror] sync failed: HTTP 503",
+                "[mirror] sync failed: bad JSON",
+                "[mirror] sync failed: 'issues'",
+            ]
+        )
+        self.assertEqual(len(mirror.passes), len(failures) + 1)
+        self.assertEqual(clock.slept, [1] * (len(failures) + 1))
+
+    def test_other_errors_end_the_loop(self):
+        clock = Clock(sleeps=10)
+        mirror = LoopMirror(
+            clock,
+            results=[RuntimeError("bug")],
+            watched=[]
+        )
+        with mock.patch("camelopard.mirror.time.monotonic", lambda: clock.now), self.assertRaises(RuntimeError):
+            run_background_sync(
+                mirror,
+                60,
+                False
+            )
+        self.assertEqual(clock.slept, [])
 
 
 def slimmed(issue):
