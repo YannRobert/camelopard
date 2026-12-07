@@ -1192,6 +1192,9 @@ class CloudHandlerTest(HandlerCase):
         for status, location in (
             (303, "http://api.media.atlassian.com/file/0000/binary"),
             (303, "https://example.com/file/0000/binary"),
+            # Before and after the media host, and its scheme, in alphabetical order: only the very ones pass.
+            (303, "https://api.example.com/file/0000/binary"),
+            (303, "wss://api.media.atlassian.com/file/0000/binary"),
             (303, "https://api.media.atlassian.com.example.com/file/0000/binary"),
             (303, None),
             (302, self.MEDIA),
