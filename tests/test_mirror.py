@@ -7,10 +7,43 @@ import unittest
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
-from camelopard.constants import ACTIVITY_COMMENT_LENGTH, BASE_DETAIL_FIELDS, WATCH_TTL_S
+from camelopard.constants import (
+    ACTIVITY_COMMENT_LENGTH,
+    BASE_DETAIL_FIELDS,
+    CHECKED_MARGIN_S,
+    FULL_SYNC_INTERVAL_S,
+    SEARCH_PAGE_SIZE,
+    WATCH_TTL_S,
+)
 from camelopard.jira import JiraError
 from camelopard.mirror import IssueMirror, detail_fields, issue_changes, run_background_sync, slim_history
 from tests.fakes import FakeJira
+
+
+class PagedJira(FakeJira):
+    """Answers each search a page at a time, as Jira does: from startAt, at most maxResults issues."""
+
+    def get_json(
+            self,
+            path,
+            origin
+    ):
+        answer = super().get_json(
+            path,
+            origin
+        )
+        if path.startswith("rest/api/2/search"):
+            query = parse_qs(urlsplit(path).query)
+            start = int(query["startAt"][0])
+            answer["issues"] = answer["issues"][start:start + int(query["maxResults"][0])]
+        return answer
+
+
+def numbered_issues(
+        count,
+        updated="2026-01-02T10:00:00.000+0100"
+):
+    return [{"key": f"ABC-{number}", "fields": {"updated": updated}} for number in range(1, count + 1)]
 
 HISTORY = {
     "author": {
@@ -135,6 +168,64 @@ class IssueMirrorTest(unittest.TestCase):
         self.mirror(BASE_DETAIL_FIELDS + ",customfield_1").sync_board()
         self.assertNotIn("updated", self.jqls()[1])
         self.assertIn("customfield_1", self.searches()[1])
+
+    def test_any_change_of_fields_forces_full_pass(self):
+        self.mirror(BASE_DETAIL_FIELDS + ",customfield_2").sync_board()
+        self.mirror(BASE_DETAIL_FIELDS + ",customfield_1").sync_board()
+        self.assertNotIn("updated", self.jqls()[1])
+
+    def test_a_day_exactly_after_the_full_pass_is_still_incremental(self):
+        mirror = self.mirror()
+        with mock.patch("camelopard.mirror.time.time", return_value=1_000_000):
+            mirror.sync_board()
+        with mock.patch("camelopard.mirror.time.time", return_value=1_000_000 + FULL_SYNC_INTERVAL_S):
+            mirror.sync_board()
+        self.assertIn("updated", self.jqls()[1])
+
+    def test_incremental_pass_looks_back_to_the_last_pass_with_an_overlap(self):
+        # 61 minutes between the passes, plus the overlap that covers Jira's clock drift.
+        mirror = self.mirror()
+        with mock.patch("camelopard.mirror.time.time", return_value=3660):
+            mirror.sync_board()
+        with mock.patch("camelopard.mirror.time.time", return_value=7320):
+            mirror.sync_board()
+        self.assertEqual(
+            self.jqls()[1],
+            "sprint in (7) AND updated >= -64m"
+        )
+
+    def test_status_tells_when_the_copy_was_last_synced(self):
+        mirror = self.mirror()
+        self.assertEqual(
+            (mirror.status()["syncedAt"], mirror.status()["fullSyncedAt"]),
+            (None, None)
+        )
+        with mock.patch("camelopard.mirror.time.time", return_value=1_000_000):
+            mirror.sync_board()
+        with mock.patch("camelopard.mirror.time.time", return_value=1_000_060):
+            mirror.sync_board()
+        self.assertEqual(
+            (mirror.status()["syncedAt"], mirror.status()["fullSyncedAt"]),
+            ("1970-01-12T13:47:40+00:00", "1970-01-12T13:46:40+00:00")
+        )
+
+    def test_full_pass_finding_nothing_new_does_not_reload_the_page(self):
+        self.jira.issues[0]["fields"]["updated"] = "2026-01-02T10:00:00.000+0100"
+        mirror = self.mirror()
+        mirror.sync_board()
+        changed_at = mirror.changed_at
+        with mock.patch("camelopard.mirror.time.time", return_value=time.time() + 25 * 3600):
+            self.assertEqual(mirror.sync_board(), 1)
+        self.assertEqual(mirror.changed_at, changed_at)
+
+    def test_board_read_a_page_at_a_time(self):
+        self.jira = PagedJira(numbered_issues(6 * SEARCH_PAGE_SIZE))
+        self.assertEqual(self.mirror().sync_board(), 6 * SEARCH_PAGE_SIZE)
+        # Not one request more than the pages: the last one says the board is complete.
+        self.assertEqual(
+            [parse_qs(urlsplit(path).query)["startAt"] for path in self.searches()],
+            [[str(page * SEARCH_PAGE_SIZE)] for page in range(6)]
+        )
 
     def test_no_active_sprint(self):
         self.jira.sprints = []
@@ -281,15 +372,74 @@ class IncrementalPassTest(unittest.TestCase):
             120
         )
         self.assertEqual(mirror.watch_interval_s, 120)
-        self.assertGreater(mirror.checked_fresh_s, 120)
+        self.assertEqual(mirror.checked_fresh_s, 120 + CHECKED_MARGIN_S)
 
     def test_watched_until_the_page_stops_asking(self):
         self.assertFalse(self.mirror.watched())
         with mock.patch("camelopard.mirror.time.monotonic", return_value=1000):
             self.mirror.watch()
             self.assertTrue(self.mirror.watched())
+        with mock.patch("camelopard.mirror.time.monotonic", return_value=1030):
+            self.assertTrue(self.mirror.watched())
         with mock.patch("camelopard.mirror.time.monotonic", return_value=1000 + WATCH_TTL_S):
             self.assertFalse(self.mirror.watched())
+        with mock.patch("camelopard.mirror.time.monotonic", return_value=3000):
+            self.assertFalse(self.mirror.watched())
+
+    def test_issues_stay_checked_until_the_next_full_pass(self):
+        # An incremental pass vouches for what it rewrote and keeps what the full pass found; the next full
+        # pass drops an issue that left the sprints.
+        self.jira.issues[1] = {"key": "ABC-2", "fields": {"updated": "2026-01-02T11:00:00.000+0100"}}
+        later = time.time() + 60
+        with mock.patch("camelopard.mirror.time.time", return_value=later):
+            self.mirror.sync_board()
+        self.assertEqual(
+            (self.mirror.checked_at("ABC-1"), self.mirror.checked_at("ABC-2")),
+            (later, later)
+        )
+        del self.jira.issues[0]
+        with mock.patch("camelopard.mirror.time.time", return_value=later + 25 * 3600):
+            self.mirror.sync_board()
+        self.assertEqual(
+            (self.mirror.checked_at("ABC-1"), self.mirror.checked_at("ABC-2")),
+            (None, later + 25 * 3600)
+        )
+
+    def test_full_pass_reads_the_active_sprints_even_when_frequent(self):
+        self.jira.sprints = [{"id": 8}]
+        with mock.patch("camelopard.mirror.time.time", return_value=time.time() + 25 * 3600):
+            self.mirror.sync_board(refresh_sprints=False)
+        (jql,) = [query["jql"][0] for query in self.queries()]
+        self.assertEqual(jql, "sprint in (8)")
+
+    def test_more_changed_issues_than_a_page_are_fetched_in_pages(self):
+        self.jira = PagedJira(numbered_issues(SEARCH_PAGE_SIZE + 1))
+        self.mirror = IssueMirror(
+            self.directory.name,
+            self.jira,
+            42,
+            BASE_DETAIL_FIELDS
+        )
+        self.mirror.sync_board()
+        self.jira.paths.clear()
+        self.jira.issues = numbered_issues(
+            SEARCH_PAGE_SIZE + 1,
+            "2026-01-02T11:00:00.000+0100"
+        )
+        with mock.patch("camelopard.mirror.time.time", return_value=time.time() + 60):
+            self.assertEqual(self.mirror.sync_board(), SEARCH_PAGE_SIZE + 1)
+        whole = [query["jql"][0] for query in self.queries() if query["jql"][0].startswith("key in (")]
+        self.assertEqual(
+            [len(jql.split(",")) for jql in whole],
+            [SEARCH_PAGE_SIZE, 1]
+        )
+
+    def test_recently_updated_counts_whole_minutes(self):
+        ten = 1_767_344_400_000
+        with mock.patch("camelopard.mirror.time.time", return_value=ten / 1000 + 15 * 60):
+            self.assertEqual(self.mirror.recently_updated(15), {"ABC-1": ten, "ABC-2": ten})
+        with mock.patch("camelopard.mirror.time.time", return_value=ten / 1000 + 15 * 60 + 1):
+            self.assertEqual(self.mirror.recently_updated(15), {})
 
 
 class ActivityTest(unittest.TestCase):
@@ -345,6 +495,87 @@ class ActivityTest(unittest.TestCase):
             self.TEN
         )
         self.assertEqual(len(comment["text"]), ACTIVITY_COMMENT_LENGTH)
+        self.assertTrue(comment["text"].endswith("…"))
+
+    def test_comment_of_the_longest_length_kept_whole(self):
+        issue = slimmed(self.ISSUE)
+        issue["fields"]["comment"]["comments"][1]["body"] = "x" * ACTIVITY_COMMENT_LENGTH
+        (*_, comment) = issue_changes(
+            issue,
+            self.TEN
+        )
+        self.assertEqual(comment["text"], "x" * ACTIVITY_COMMENT_LENGTH)
+
+    def test_comment_made_at_the_very_start_included(self):
+        changes = issue_changes(
+            slimmed(self.ISSUE),
+            self.TEN + 3_600_000
+        )
+        self.assertEqual(
+            [(change["kind"], change["at"]) for change in changes],
+            [("comment", self.TEN + 3_600_000)]
+        )
+
+    def test_changes_without_a_readable_date_left_out(self):
+        issue = {
+            "fields": {"comment": {"comments": [
+                {"created": "yesterday", "body": "Unreadable"},
+                {"created": "2026-01-02T11:00:00.000+0100", "body": "Kept"},
+            ]}},
+            "changelog": {"histories": [
+                {"items": [{"field": "status", "from": "A", "to": "B"}]},
+                {"created": "2026-01-02", "items": [{"field": "status", "from": "B", "to": "C"}]},
+            ]},
+        }
+        self.assertEqual(
+            [change.get("text") for change in issue_changes(
+                issue,
+                self.TEN
+            )],
+            ["Kept"]
+        )
+
+    def test_most_recently_active_issue_first(self):
+        # ABC-1 started first and was active last: only its last change counts.
+        def moved(
+                key,
+                minutes
+        ):
+            return {
+                "key": key,
+                "fields": {"updated": "2026-01-02T10:06:00.000+0100"},
+                "changelog": {"histories": [
+                    {
+                        "author": {"name": "alice"},
+                        "created": f"2026-01-02T10:0{minute}:00.000+0100",
+                        "items": [{"field": "status", "fromString": "A", "toString": "B"}],
+                    }
+                    for minute in minutes
+                ]},
+            }
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        mirror = IssueMirror(
+            directory.name,
+            FakeJira([
+                moved(
+                    "ABC-1",
+                    [1, 2, 6]
+                ),
+                moved(
+                    "ABC-2",
+                    [3, 4, 5]
+                ),
+            ]),
+            42,
+            BASE_DETAIL_FIELDS
+        )
+        mirror.sync_board()
+        self.assertEqual(
+            [issue["key"] for issue in mirror.activity(self.TEN)],
+            ["ABC-1", "ABC-2"]
+        )
 
     def test_activity_of_the_local_copy(self):
         directory = tempfile.TemporaryDirectory()
@@ -519,6 +750,23 @@ class BackgroundSyncTest(unittest.TestCase):
             interval_s=60
         )
         self.assertEqual(mirror.passes, [True, False, True])
+
+    def test_a_loop_started_just_after_boot_keeps_its_rhythm(self):
+        # The monotonic clock counts from the boot: a launch at startup sees it near zero.
+        clock = Clock(sleeps=3)
+        clock.now = 1.0
+        mirror = LoopMirror(
+            clock,
+            results=[2, 0, 1],
+            watched=[True]
+        )
+        lines = self.run_loop(
+            mirror,
+            clock,
+            interval_s=60
+        )
+        self.assertEqual(mirror.passes, [True, False, True])
+        self.assertEqual(lines, ["[mirror] 2 issue(s) synced in 1.5 s", "[mirror] 1 issue(s) synced in 1.5 s"])
 
     def test_quiet_logs_no_pass(self):
         clock = Clock(sleeps=2)
