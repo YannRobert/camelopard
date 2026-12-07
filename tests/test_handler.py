@@ -1,4 +1,5 @@
 """The server's security checks, verified against a real local HTTP server and a fake Jira."""
+import gzip
 import http.client
 import json
 import tempfile
@@ -6,10 +7,17 @@ import threading
 import time
 import unittest
 from unittest import mock
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from camelopard.constants import BASE_DETAIL_FIELDS, DEFAULT_RECENT_MINUTES, IMAGE_MAX_AGE_S, MAX_ACTIVITY_DAYS
+from camelopard.constants import (
+    BASE_DETAIL_FIELDS,
+    DEFAULT_RECENT_MINUTES,
+    IMAGE_MAX_AGE_S,
+    MAX_ACTIVITY_DAYS,
+    MAX_TRANSITION_STEPS,
+)
 from camelopard.handler import make_handler, relay_allowed
+from camelopard.jira import JiraError
 from camelopard.meter import RequestMeter
 from camelopard.mirror import IssueMirror
 from tests.fakes import FakeJira, FakeUpstream, FakeWorkflow
@@ -45,8 +53,11 @@ class HandlerTest(unittest.TestCase):
             )
         )
         self.port = self.server.server_address[1]
+        # A short poll: shutdown() waits for it at the end of every test, and the mutation tests run these
+        # tests once per mutant.
         threading.Thread(
             target=self.server.serve_forever,
+            kwargs={"poll_interval": 0.02},
             daemon=True
         ).start()
 
@@ -652,3 +663,233 @@ class HandlerTest(unittest.TestCase):
         self.assertEqual(json.loads(body)["recent"], {"ABC-1": 1_700_000_000_000})
         recent.assert_called_once_with(DEFAULT_RECENT_MINUTES)
         self.assertEqual(self.upstream.requests, [])
+
+    def unreachable(self):
+        """Makes every request to Jira fail as a network error would."""
+        def refuse(
+                method,
+                url,
+                body
+        ):
+            raise OSError("connection refused")
+        self.upstream.responder = refuse
+
+    def test_unknown_read_route(self):
+        status, body = self.call("GET", "/nothing")
+        self.assertEqual(status, 404)
+        self.assertEqual(json.loads(body), {"message": "not found"})
+        self.assertEqual(self.upstream.requests, [])
+
+    def test_mirror_status_from_the_local_copy(self):
+        self.mirror.sync_board()
+        status, body = self.call("GET", "/mirror/status")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), self.mirror.status())
+        self.assertEqual(json.loads(body)["issues"], 1)
+        self.assertEqual(self.upstream.requests, [])
+
+    def test_relay_reports_jira_unreachable(self):
+        self.unreachable()
+        status, body = self.call("GET", "/jira/rest/api/2/myself")
+        self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"message": "relay failed: connection refused"})
+
+    def test_write_refuses_a_missing_or_oversized_body_and_closes_the_connection(self):
+        for length in ("0", "4097"):
+            with self.subTest(length=length):
+                connection = http.client.HTTPConnection(
+                    "127.0.0.1",
+                    self.port,
+                    timeout=5
+                )
+                try:
+                    # Announced but never sent: the server must answer without waiting for it.
+                    connection.request(
+                        "PUT",
+                        "/rank",
+                        headers={
+                            "Origin": f"http://127.0.0.1:{self.port}",
+                            "Content-Type": "application/json",
+                            "Content-Length": length,
+                        }
+                    )
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 400)
+                    self.assertEqual(json.loads(response.read()), {"message": "missing or oversized body"})
+                    # The body announced may still come: the connection is not reused for a next request.
+                    with self.assertRaises(ConnectionError):
+                        connection.request("GET", "/stats")
+                        connection.getresponse()
+                finally:
+                    connection.close()
+        self.assertEqual(self.upstream.requests, [])
+
+    def test_write_refuses_a_body_that_is_not_json(self):
+        status, body = self.call(
+            "PUT",
+            "/rank",
+            b"{not json",
+            {"Origin": f"http://127.0.0.1:{self.port}", "Content-Type": "application/json"}
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(body), {"message": "expected a JSON object"})
+        self.assertEqual(self.upstream.requests, [])
+
+    def test_rank_reports_jira_unreachable(self):
+        self.unreachable()
+        status, body = self.rank({"issue": "ABC-1", "before": "ABC-2"})
+        self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"message": "Jira unreachable: connection refused"})
+
+    def test_rank_reports_the_issues_refused_in_a_partial_answer(self):
+        # 207: one entry per issue, the refused ones with their errors, or none at all.
+        entries = [
+            {"issueId": 1, "issueKey": "ABC-3", "status": 200},
+            {"issueId": 2, "issueKey": "ABC-1", "status": 400, "errors": ["Rank refused"]},
+            {"issueId": 3, "issueKey": "ABC-4", "status": 500},
+        ]
+        self.upstream.response = (207, json.dumps({"entries": entries}).encode(), {})
+        status, body = self.rank({"issue": "ABC-1", "before": "ABC-2"})
+        self.assertEqual(status, 409)
+        self.assertEqual(json.loads(body), {"message": "Rank refused, refused"})
+
+    def test_rank_accepted_in_a_partial_answer_without_refusal(self):
+        for body in (b"", b'{"entries": [{"issueKey": "ABC-1", "status": 200}, {"issueKey": "ABC-2"}]}'):
+            with self.subTest(body=body):
+                self.upstream.response = (207, body, {})
+                status, answer = self.rank({"issue": "ABC-1", "before": "ABC-2"})
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(answer), {"ranked": "ABC-1"})
+
+    def test_rank_reports_a_jira_failure_without_json_as_bad_gateway(self):
+        self.upstream.response = (503, b"<html>Service Unavailable</html>", {"Content-Type": "text/html"})
+        status, body = self.rank({"issue": "ABC-1", "before": "ABC-2"})
+        self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"message": "Jira 503"})
+
+    def test_sprint_reports_jira_unreachable_without_ranking(self):
+        self.unreachable()
+        status, body = self.plan({"issue": "ABC-1", "sprint": 7, "before": "ABC-2"})
+        self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"message": "Jira unreachable: connection refused"})
+        request, = self.upstream.requests
+        self.assertEqual(request["url"], f"{JIRA}/rest/agile/1.0/sprint/7/issue")
+
+    def test_assignee_reports_jira_unreachable(self):
+        self.unreachable()
+        with mock.patch.object(self.mirror, "sync_issue") as sync:
+            status, body = self.assign({"issue": "ABC-1", "assignee": "alice"})
+        self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"message": "Jira unreachable: connection refused"})
+        sync.assert_not_called()
+
+    def test_assignee_reads_a_gzipped_refusal(self):
+        self.upstream.response = (
+            400,
+            gzip.compress(b'{"errorMessages": ["User cannot be assigned"]}'),
+            {"Content-Encoding": "gzip"},
+        )
+        status, body = self.assign({"issue": "ABC-1", "assignee": "alice"})
+        self.assertEqual(status, 409)
+        self.assertEqual(json.loads(body), {"message": "User cannot be assigned"})
+
+    def test_assignee_done_even_when_the_local_copy_cannot_be_refreshed(self):
+        self.upstream.response = (204, b"", {})
+        with mock.patch.object(
+            self.mirror,
+            "sync_issue",
+            side_effect=JiraError("Jira 503 on rest/api/2/issue/ABC-1")
+        ):
+            status, body = self.assign({"issue": "ABC-1", "assignee": "alice"})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"assigned": "ABC-1", "issue": None})
+
+    def test_transition_reports_jira_unreachable(self):
+        self.unreachable()
+        status, body = self.move({"issue": "ABC-1", "status": "4"})
+        self.assertEqual(status, 409)
+        answer = json.loads(body)
+        self.assertEqual(answer["message"], "Jira unreachable: connection refused")
+        # The local copy is still refreshed and returned: the page shows where the issue really is.
+        self.assertEqual(answer["issue"]["key"], "ABC-1")
+        self.assertEqual(self.posted(), [])
+
+    def test_transition_done_even_when_the_local_copy_cannot_be_refreshed(self):
+        workflow = self.workflow()
+        with mock.patch.object(
+            self.mirror,
+            "sync_issue",
+            side_effect=OSError("connection reset")
+        ):
+            status, body = self.move({"issue": "ABC-1", "status": "2"})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"transitioned": "ABC-1", "through": ["S2"], "issue": None})
+        self.assertEqual(workflow.status, "2")
+
+    def test_transition_gives_up_after_too_many_steps(self):
+        workflow = self.workflow()
+        # Jira accepts every transition, yet the issue never leaves its status: the walk must stop.
+        self.upstream.responder = lambda method, url, body: (204, b"", {}) if method == "POST" else workflow(
+            method,
+            url,
+            body
+        )
+        status, body = self.move({"issue": "ABC-1", "status": "4"})
+        self.assertEqual(status, 409)
+        self.assertEqual(json.loads(body)["message"], "too many transitions (back to S1)")
+        self.assertEqual(self.posted(), ["12"] * (MAX_TRANSITION_STEPS + 1))
+
+    def test_transitions_read_reports_jira_unreachable_or_refusing(self):
+        self.unreachable()
+        status, body = self.call("GET", "/transitions/ABC-1")
+        self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"message": "transitions unavailable: connection refused"})
+        self.upstream.responder = None
+        self.upstream.response = (404, b'{"errorMessages": ["Issue does not exist"]}', {})
+        status, body = self.call("GET", "/transitions/ABC-1")
+        self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"message": "transitions unavailable: Jira 404 on rest/api/2/issue/ABC-1"})
+
+    def test_issue_sync_failure_falls_back_on_the_local_copy(self):
+        self.mirror.sync_board()
+        with mock.patch.object(
+            self.mirror,
+            "sync_issue",
+            side_effect=JiraError("Jira 503 on rest/api/2/issue/ABC-1")
+        ):
+            status, body = self.call("GET", "/issue/ABC-1?sync=1&force=1")
+        self.assertEqual(status, 200)
+        answer = json.loads(body)
+        self.assertEqual(answer["key"], "ABC-1")
+        self.assertEqual(answer["syncError"], "Jira 503 on rest/api/2/issue/ABC-1")
+
+    def test_issue_sync_failure_without_a_local_copy(self):
+        with mock.patch.object(
+            self.mirror,
+            "sync_issue",
+            side_effect=OSError("connection refused")
+        ):
+            status, body = self.call("GET", "/issue/ABC-9?sync=1")
+        self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"message": "sync failed: connection refused"})
+
+    def test_requests_logged_unless_quiet(self):
+        for quiet in (False, True):
+            with self.subTest(quiet=quiet):
+                handler = make_handler(
+                    {"jira_host": JIRA, "jira_token": TOKEN, "quiet": quiet, "public": {}},
+                    self.upstream,
+                    self.mirror,
+                    RequestMeter()
+                )
+                with mock.patch.object(BaseHTTPRequestHandler, "log_message") as log:
+                    handler.log_message(
+                        handler.__new__(handler),
+                        "%s %s",
+                        "GET",
+                        "/stats"
+                    )
+                if quiet:
+                    log.assert_not_called()
+                else:
+                    log.assert_called_once_with("%s %s", "GET", "/stats")
