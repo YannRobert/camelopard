@@ -12,7 +12,7 @@ Thanks for your interest! Issues and pull requests are welcome.
 ## Running in development
 
 ```bash
-export JIRA_PAT="the-token"
+export JIRA_PAT="the-token"    # on Jira Cloud: export JIRA_EMAIL="…" JIRA_API_TOKEN="the-token"
 cd src && python3 -m camelopard --port 9101
 ```
 

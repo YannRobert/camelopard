@@ -1,6 +1,6 @@
 # Security
 
-Camelopard handles a JIRA personal access token: a flaw can expose the user's JIRA data, or even let
+Camelopard handles a JIRA personal access token, or on Cloud an Atlassian API token: a flaw can expose the user's JIRA data, or even let
 someone write on their behalf.
 
 ## Reporting a vulnerability
@@ -14,7 +14,7 @@ reporter is credited if they wish.
 ## Scope
 
 This includes any way for a third-party page, another user of the machine or a JIRA response to obtain
-the PAT, to read JIRA through the relay outside the allow-list, or to trigger a JIRA write other than the
+the PAT or the API token, to read JIRA through the relay outside the allow-list, or to trigger a JIRA write other than the
 rank, assignee or status change the user asked for. The security model is described in the [README](README.md#security).
 
 ## Supported versions

@@ -46,7 +46,7 @@ file lists what must be respected when changing it.
   the only names served under `/static/`.
 - An extra custom field is added as a **role**: in `FIELD_ROLES`, in the page (through
   `custom(f, "role")`), and in the README roles table.
-- `demo/`: a fake Jira Server (`fakejira/`) serving a fictional board (one package per board in `scenarios/`,
+- `demo/`: a fake Jira Server (`fakejira/`), which answers as Jira Cloud with `--cloud`, serving a fictional board (one package per board in `scenarios/`,
   each with its `dataset.py` and its `config.json`), and `run.py`, which starts it with the tool pointed at
   it. It serves only what the tool reads and writes: a new Jira read or write is added there too, and
   `tests/test_demo.py` runs the tool's own client and local copy against it. The server knows nothing of a
