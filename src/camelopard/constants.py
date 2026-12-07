@@ -48,6 +48,9 @@ SEARCH_PAGE_SIZE = 50
 # down again.
 DEFAULT_WATCH_INTERVAL_S = 30
 WATCH_TTL_S = 45
+# Jira Cloud answers 429 with a Retry-After when its rate limit is reached: the background sync waits that
+# long before its next pass, but no longer than this, so that a wrong header cannot stop it for good.
+MAX_RETRY_AFTER_S = 15 * 60
 # The page highlights the cards of issues changed in Jira for less than this (recentMinutes in the
 # configuration): within the same working session, what colleagues changed catches the eye.
 DEFAULT_RECENT_MINUTES = 120

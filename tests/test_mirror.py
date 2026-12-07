@@ -12,6 +12,7 @@ from camelopard.constants import (
     BASE_DETAIL_FIELDS,
     CHECKED_MARGIN_S,
     FULL_SYNC_INTERVAL_S,
+    MAX_RETRY_AFTER_S,
     SEARCH_PAGE_SIZE,
     WATCH_TTL_S,
 )
@@ -831,6 +832,31 @@ class BackgroundSyncTest(unittest.TestCase):
         )
         self.assertEqual(len(mirror.passes), len(failures) + 1)
         self.assertEqual(clock.slept, [1] * (len(failures) + 1))
+
+    def test_a_refused_pass_waits_as_long_as_jira_asks(self):
+        # A pass every 10 s: Jira's wait outlasts the pause, is shorter than it, is missing, or is longer than
+        # the server accepts.
+        failures = [
+            JiraError("Jira 429 on rest/api/2/search/jql", 120),
+            JiraError("Jira 429 on rest/api/2/search/jql", 2),
+            JiraError("Jira 429 on rest/api/2/search/jql"),
+            JiraError("Jira 429 on rest/api/2/search/jql", 10 ** 6),
+        ]
+        clock = Clock(sleeps=len(failures) + 1)
+        mirror = LoopMirror(
+            clock,
+            results=[*failures, 1],
+            watched=[]
+        )
+        mirror.watch_interval_s = 10
+        lines = self.run_loop(
+            mirror,
+            clock,
+            interval_s=10,
+            quiet=True
+        )
+        self.assertEqual(clock.slept, [120, 10, 10, MAX_RETRY_AFTER_S, 10])
+        self.assertEqual(lines, ["[mirror] sync failed: Jira 429 on rest/api/2/search/jql"] * len(failures))
 
     def test_other_errors_end_the_loop(self):
         clock = Clock(sleeps=10)

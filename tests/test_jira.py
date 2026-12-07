@@ -136,6 +136,34 @@ class JiraClientTest(unittest.TestCase):
             "Jira 404 on rest/api/2/search"
         )
 
+    def test_an_error_says_how_long_jira_asks_to_wait(self):
+        for raw, expected in (
+            (b"Retry-After: 30\r\n\r\n", 30),
+            (b"Retry-After:  7 \r\n\r\n", 7),
+            (b"Retry-After: 0\r\n\r\n", 0),
+            # A date, which Jira does not send: no number of seconds to wait.
+            (b"Retry-After: Wed, 21 Oct 2026 07:28:00 GMT\r\n\r\n", None),
+            (b"Retry-After: -5\r\n\r\n", None),
+            (b"\r\n", None),
+        ):
+            with self.subTest(raw=raw):
+                with self.assertRaises(JiraError) as raised:
+                    self.client(
+                        429,
+                        b"{}",
+                        response_headers(raw)
+                    ).get_json(
+                        "rest/api/2/search/jql?jql=x",
+                        "sync"
+                    )
+                self.assertEqual(
+                    (str(raised.exception), raised.exception.retry_after_s),
+                    ("Jira 429 on rest/api/2/search/jql", expected)
+                )
+
+    def test_an_error_raised_without_a_wait_asks_for_none(self):
+        self.assertIsNone(JiraError("Jira 503 on rest/api/2/search").retry_after_s)
+
     def test_any_status_but_200_is_an_error(self):
         # 103 Early Hints included: http.client only skips a 100 Continue, and hands any other 1xx over as the
         # answer, without the body that follows.

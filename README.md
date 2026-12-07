@@ -327,6 +327,9 @@ browser ──► http://localhost:8766 ──► Jira
 - **Server stopped**: every request from the page has a deadline (a stopped server is not always
   refused: behind WSL's port forwarding, the connection just hangs). When `/changes` stops answering, a
   banner says so and the board keeps showing the last data; it goes away once the server is back.
+- **Jira's rate limit** (Cloud): when Jira refuses a pass with a 429 and says how long to wait
+  (`Retry-After`), the background sync waits that long before the next one, 15 minutes at most, rather than
+  ask again and count against the limit. The board keeps showing the local copy meanwhile.
 
 ### Local copy
 

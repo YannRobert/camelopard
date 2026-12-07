@@ -35,7 +35,10 @@ class JiraClient:
         if headers.get("Content-Encoding") == "gzip":
             body = gzip.decompress(body)
         if status != 200:
-            raise JiraError(f"Jira {status} on {path.split('?')[0]}")
+            raise JiraError(
+                f"Jira {status} on {path.split('?')[0]}",
+                retry_after_s(headers)
+            )
         return json.loads(body)
 
 
@@ -49,5 +52,19 @@ def authorization(
     return "Basic " + base64.b64encode(f"{email}:{token}".encode()).decode()
 
 
+def retry_after_s(headers):
+    """The seconds Jira asks to wait before the next request (Retry-After), or None: Cloud gives them with
+    its 429 once its rate limit is reached. A date instead of seconds is ignored, Jira does not send one."""
+    value = headers.get("Retry-After", "").strip()
+    return int(value) if value.isdigit() else None
+
+
 class JiraError(Exception):
-    pass
+
+    def __init__(
+            self,
+            message,
+            retry_after_s=None
+    ):
+        super().__init__(message)
+        self.retry_after_s = retry_after_s

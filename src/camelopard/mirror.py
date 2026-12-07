@@ -12,6 +12,7 @@ from .constants import (
     BASE_DETAIL_FIELDS,
     FULL_SYNC_INTERVAL_S,
     ISSUE_EXPAND,
+    MAX_RETRY_AFTER_S,
     SEARCH_PAGE_SIZE,
     CHECKED_MARGIN_S,
     DEFAULT_WATCH_INTERVAL_S,
@@ -396,6 +397,7 @@ def run_background_sync(
     last_regular = None
     while True:
         started = time.monotonic()
+        pause_s = min(interval_s, mirror.watch_interval_s)
         regular = last_regular is None or started - last_regular >= interval_s
         if regular or mirror.watched():
             if regular:
@@ -405,6 +407,10 @@ def run_background_sync(
                 # The frequent passes mostly find nothing: only the regular ones are always logged.
                 if not quiet and (regular or written):
                     print(f"[mirror] {written} issue(s) synced in {time.monotonic() - started:.1f} s", flush=True)
-            except (OSError, http.client.HTTPException, JiraError, ValueError, KeyError) as error:
+            except JiraError as error:
                 print(f"[mirror] sync failed: {error}", flush=True)
-        time.sleep(min(interval_s, mirror.watch_interval_s))
+                # A pass before the time Jira asks for would be refused too, and counted against its limit.
+                pause_s = max(pause_s, min(error.retry_after_s or 0, MAX_RETRY_AFTER_S))
+            except (OSError, http.client.HTTPException, ValueError, KeyError) as error:
+                print(f"[mirror] sync failed: {error}", flush=True)
+        time.sleep(pause_s)
