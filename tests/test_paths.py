@@ -41,7 +41,11 @@ class PathsTest(unittest.TestCase):
             )
 
     def test_macos(self):
-        with self.on("darwin", {}):
+        with self.on("darwin", {"XDG_CONFIG_HOME": "/xdg/config", "XDG_CACHE_HOME": "/xdg/cache"}):
+            self.assertEqual(
+                paths.default_config_file(),
+                Path.home() / "Library" / "Application Support" / "camelopard" / "config.json"
+            )
             self.assertEqual(
                 paths.cache_dir(),
                 Path.home() / "Library" / "Caches" / "camelopard"
@@ -56,4 +60,15 @@ class PathsTest(unittest.TestCase):
             self.assertEqual(
                 paths.cache_dir(),
                 Path("C:/Local/camelopard/cache")
+            )
+
+    def test_windows_without_its_variables_falls_back_to_the_profile(self):
+        with self.on("win32", {}):
+            self.assertEqual(
+                paths.config_dir(),
+                Path.home() / "AppData" / "Roaming" / "camelopard"
+            )
+            self.assertEqual(
+                paths.cache_dir(),
+                Path.home() / "AppData" / "Local" / "camelopard" / "cache"
             )

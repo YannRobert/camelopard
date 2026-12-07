@@ -61,6 +61,8 @@ class LoadConfigTest(unittest.TestCase):
     def test_rejections(self):
         invalid = {
             "broken JSON": "{",
+            "not an object": '[{"jiraHost": "https://jira.example.com"}]',
+            "fields not an object": '{"fields": ["customfield_1"]}',
             "unknown key": '{"jiraHot": "https://jira.example.com"}',
             "host without scheme": '{"jiraHost": "jira.example.com"}',
             "non-integer board": '{"boardId": "42"}',

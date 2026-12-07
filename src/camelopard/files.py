@@ -18,7 +18,8 @@ def write_json(
         json.dumps(payload, ensure_ascii=False),
         encoding="utf-8"
     )
-    for attempt in range(1, REPLACE_ATTEMPTS + 1):
+    # On Windows, a reader holding the file open makes the replace fail for a moment: tried again, then given up.
+    for _ in range(REPLACE_ATTEMPTS - 1):
         try:
             os.replace(
                 temporary,
@@ -26,7 +27,12 @@ def write_json(
             )
             return
         except PermissionError:
-            if attempt == REPLACE_ATTEMPTS:
-                temporary.unlink(missing_ok=True)
-                raise
             time.sleep(REPLACE_RETRY_DELAY_S)
+    try:
+        os.replace(
+            temporary,
+            path
+        )
+    except PermissionError:
+        temporary.unlink(missing_ok=True)
+        raise
