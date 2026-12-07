@@ -1,7 +1,7 @@
 """Camelopard: the Jira board of the current sprint, served from a local copy.
 
 The page (camelopard/static/index.html) only talks to this server:
-    /jira/<path>          →  <jira>/<path>   (relay, JIRA_PAT as a Bearer header)
+    /jira/<path>          →  <jira>/<path>   (relay, with the Jira credentials)
     /issue/<key>          →  local copy of the issue (mirror), without calling Jira
     /issue/<key>?sync=1   →  resyncs the issue from Jira, then returns it — unless the local copy is less
                              than ISSUE_FRESH_S seconds old (&force=1 overrides)
@@ -37,7 +37,8 @@ Usage:
 Portable across Windows / Linux / macOS, standard library only. Every file is read and written as explicit
 UTF-8: on Windows, the default encoding is cp1252.
 
-Requirement: JIRA_PAT (Jira personal access token) in the environment.
+Requirement, in the environment: JIRA_PAT (personal access token) for Jira Server / Data Center, or
+JIRA_EMAIL and JIRA_API_TOKEN (an Atlassian account's e-mail and API token) for Jira Cloud.
 """
 import argparse
 import os
@@ -46,9 +47,10 @@ import threading
 import webbrowser
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .config import ConfigError, load_config
-from .constants import DEFAULT_PORT, DEFAULT_RECENT_MINUTES, DEFAULT_SYNC_INTERVAL_S, DEFAULT_WATCH_INTERVAL_S
+from .constants import CLOUD_HOST_SUFFIX, DEFAULT_PORT, DEFAULT_RECENT_MINUTES, DEFAULT_SYNC_INTERVAL_S, DEFAULT_WATCH_INTERVAL_S
 from .handler import make_handler
 from .jira import JiraClient
 from .meter import RequestMeter
@@ -99,13 +101,13 @@ def main():
             f"Jira instance and board to specify: in {args.config or default_config_file()} "
             "(template: camelopard.example.json) or with --jira-host and --board."
         )
-    jira_token = os.environ.get("JIRA_PAT")
-    if not jira_token:
-        sys.exit("JIRA_PAT is not set in the environment: cannot query Jira.")
+    cloud = config.get("cloud", is_cloud_host(jira_host))
+    jira_email, jira_token = credentials(cloud)
     custom_fields = config.get("fields", {})
     settings = {
         "jira_host": jira_host,
         "jira_token": jira_token,
+        "jira_email": jira_email,
         "quiet": args.quiet,
         "recent_minutes": config.get("recentMinutes", DEFAULT_RECENT_MINUTES),
         "public": {
@@ -114,6 +116,7 @@ def main():
             "fields": custom_fields,
             "views": config.get("views", []),
             "automation": config.get("automation", []),
+            "cloud": cloud,
         },
     }
     meter = RequestMeter()
@@ -123,11 +126,13 @@ def main():
         JiraClient(
             settings["jira_host"],
             jira_token,
-            upstream
+            upstream,
+            jira_email
         ),
         board_id,
         detail_fields(custom_fields),
-        args.watch_interval
+        args.watch_interval,
+        cloud
     )
     try:
         server = CamelopardServer(
@@ -161,3 +166,21 @@ def main():
     except KeyboardInterrupt:
         pass
 
+
+def is_cloud_host(jira_host):
+    """Atlassian's own domain: a Cloud site with a custom domain says so with "cloud" in the configuration."""
+    return (urlsplit(jira_host).hostname or "").endswith(CLOUD_HOST_SUFFIX)
+
+
+def credentials(cloud):
+    """(e-mail, token) from the environment: the e-mail is None on Server / Data Center, whose PAT is enough.
+    Both kinds may be set side by side, for a Cloud site and a Data Center: the instance picks its own."""
+    if not cloud:
+        token = os.environ.get("JIRA_PAT")
+        if not token:
+            sys.exit("JIRA_PAT is not set in the environment: cannot query Jira.")
+        return None, token
+    email, token = os.environ.get("JIRA_EMAIL"), os.environ.get("JIRA_API_TOKEN")
+    if not (email and token):
+        sys.exit("JIRA_EMAIL and JIRA_API_TOKEN must both be set in the environment for Jira Cloud: cannot query Jira.")
+    return email, token

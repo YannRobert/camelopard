@@ -16,7 +16,14 @@ from camelopard.constants import (
     WATCH_TTL_S,
 )
 from camelopard.jira import JiraError
-from camelopard.mirror import IssueMirror, detail_fields, issue_changes, run_background_sync, slim_history
+from camelopard.mirror import (
+    IssueMirror,
+    detail_fields,
+    issue_changes,
+    name_people,
+    run_background_sync,
+    slim_history,
+)
 from tests.fakes import FakeJira
 
 
@@ -843,3 +850,74 @@ class BackgroundSyncTest(unittest.TestCase):
 
 def slimmed(issue):
     return {**issue, "changelog": {"histories": [slim_history(history) for history in issue["changelog"]["histories"]]}}
+
+
+class CloudJira(FakeJira):
+    """Jira Cloud's search: rest/api/2/search is gone, rest/api/2/search/jql pages with a token."""
+
+    PAGE = 2
+
+    def get_json(
+            self,
+            path,
+            origin
+    ):
+        if path.startswith("rest/api/2/search?"):
+            raise AssertionError("Cloud has no rest/api/2/search")
+        if path.startswith("rest/api/2/search/jql?"):
+            self.paths.append(path)
+            token = parse_qs(urlsplit(path).query).get("nextPageToken", ["0"])[0]
+            start = int(token)
+            end = start + self.PAGE
+            page = {"issues": [dict(issue) for issue in self.issues[start:end]], "isLast": end >= len(self.issues)}
+            if not page["isLast"]:
+                page["nextPageToken"] = str(end)
+            return page
+        return super().get_json(
+            path,
+            origin
+        )
+
+
+class CloudMirrorTest(unittest.TestCase):
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        user = {"accountId": "557058:abc", "displayName": "Alice", "avatarUrls": {"48x48": "a48"}}
+        self.jira = CloudJira([
+            {
+                "key": f"ABC-{n}",
+                "fields": {"summary": "An issue", "updated": "2026-01-02T10:00:00.000+0100", "assignee": dict(user), "reporter": dict(user)},
+                "changelog": {"histories": [{**HISTORY, "author": dict(user)}]},
+            }
+            for n in range(1, 6)
+        ])
+        self.mirror = IssueMirror(
+            self.directory.name,
+            self.jira,
+            42,
+            BASE_DETAIL_FIELDS,
+            cloud=True
+        )
+
+    def test_full_sync_follows_the_page_tokens(self):
+        self.assertEqual(self.mirror.sync_board(), 5)
+        searches = [path for path in self.jira.paths if path.startswith("rest/api/2/search/jql?")]
+        self.assertEqual(len(searches), 3)
+        self.assertNotIn("nextPageToken", searches[0])
+        self.assertIn("nextPageToken=2", searches[1])
+        self.assertIn("nextPageToken=4", searches[2])
+
+    def test_people_are_named_by_their_account_id(self):
+        self.mirror.sync_board()
+        entry = self.mirror.read("ABC-1")
+        self.assertEqual(entry["data"]["fields"]["assignee"]["name"], "557058:abc")
+        self.assertEqual(entry["data"]["changelog"]["histories"][0]["author"]["name"], "557058:abc")
+        self.assertEqual(self.mirror.reporters()["ABC-1"]["login"], "557058:abc")
+
+    def test_a_server_login_is_left_alone(self):
+        self.assertEqual(
+            name_people({"assignee": {"name": "alice", "accountId": "x"}}),
+            {"assignee": {"name": "alice", "accountId": "x"}}
+        )

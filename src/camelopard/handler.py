@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .constants import (
+    ACCOUNT_ID,
     ASSIGNEE_PATH,
     BACKLOG_ISSUES_PATH,
     CONFIG_PLACEHOLDER,
@@ -52,7 +53,8 @@ def make_handler(
     jira = JiraClient(
         settings["jira_host"],
         settings["jira_token"],
-        upstream
+        upstream,
+        settings.get("jira_email")
     )
 
     def live_transitions(key):
@@ -266,14 +268,15 @@ def make_handler(
         def put_assignee(self, request):
             # null unassigns; a missing "assignee" is an error rather than a silent unassignment.
             key, login = request.get("issue"), request.get("assignee", "")
-            valid_login = login is None or (isinstance(login, str) and USER_LOGIN.match(login))
+            valid_login = login is None or (isinstance(login, str) and (ACCOUNT_ID if jira.cloud else USER_LOGIN).match(login))
             if not (isinstance(key, str) and ISSUE_KEY.match(key)) or not valid_login:
                 self.send_json(400, {"message": "one issue key, and an assignee login (null to unassign)"})
                 return
             response = self.write_jira(
                 "PUT",
                 ASSIGNEE_PATH.format(key=key),
-                {"name": login}
+                # Cloud names people by account id only: the login the page sends is one there.
+                {"accountId" if jira.cloud else "name": login}
             )
             self.answer_issue_write(
                 key,
@@ -401,7 +404,7 @@ def make_handler(
                 method,
                 f"{settings['jira_host']}/{path}",
                 {
-                    "Authorization": "Bearer " + settings["jira_token"],
+                    "Authorization": jira.authorization,
                     "Content-Type": "application/json",
                     "Accept": "application/json",
                 },
@@ -514,7 +517,7 @@ def make_handler(
                 status, body, upstream_headers = upstream.get(
                     url,
                     {
-                        "Authorization": "Bearer " + settings["jira_token"],
+                        "Authorization": jira.authorization,
                         "Accept-Encoding": "gzip",
                         "Accept": "application/json, image/*;q=0.9, */*;q=0.5",
                     },

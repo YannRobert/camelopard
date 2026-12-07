@@ -2,7 +2,8 @@
 
 Only what Camelopard reads and writes is served:
 anything else gets a 404, which shows at once when Camelopard starts using a new endpoint.
-Any bearer token is accepted.
+Any bearer token is accepted. With cloud=True, it answers as Jira Cloud instead (cloud.py), and accepts any
+Basic e-mail and API token.
 """
 import json
 import random
@@ -12,6 +13,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from . import cloud as cloud_dialect
 from . import icons
 from .board import Board, JiraRefusal
 
@@ -39,7 +41,8 @@ class FakeJiraServer(ThreadingHTTPServer):
     def __init__(
             self,
             port,
-            scenario
+            scenario,
+            cloud=False
     ):
         super().__init__(
             ("127.0.0.1", port),
@@ -51,6 +54,7 @@ class FakeJiraServer(ThreadingHTTPServer):
             scenario
         )
         self.quiet = False
+        self.cloud = cloud
 
 
 class FakeJiraHandler(BaseHTTPRequestHandler):
@@ -76,7 +80,7 @@ class FakeJiraHandler(BaseHTTPRequestHandler):
             elif path == "/rest/api/2/myself":
                 self.send_json(200, board.myself())
             elif path == "/rest/api/2/user/assignable/search":
-                self.send_json(200, board.assignable(first(query, "username") or ""))
+                self.send_json(200, board.assignable(first(query, "query" if self.server.cloud else "username") or ""))
             elif ACTIVE_SPRINTS_PATH.match(path):
                 self.send_json(200, board.sprints(first(query, "state")))
             elif SPRINT_ISSUES_PATH.match(path) or BACKLOG_ISSUES_PATH.match(path):
@@ -89,6 +93,23 @@ class FakeJiraHandler(BaseHTTPRequestHandler):
                         first(query, "jql") or "",
                         int(first(query, "startAt") or 0),
                         int(first(query, "maxResults") or DEFAULT_PAGE_SIZE)
+                    )
+                )
+            elif path == "/rest/api/2/search" and self.server.cloud:
+                self.send_json(410, {"errorMessages": ["The requested API has been removed. Please migrate to the /rest/api/3/search/jql API."]})
+            elif path == "/rest/api/2/search/jql" and self.server.cloud:
+                start = cloud_dialect.page_start(first(query, "nextPageToken"))
+                self.send_json(
+                    200,
+                    cloud_dialect.search_page(
+                        board.search(
+                            first(query, "jql") or "",
+                            field_list(query),
+                            first(query, "expand") or "",
+                            start,
+                            int(first(query, "maxResults") or DEFAULT_PAGE_SIZE)
+                        ),
+                        start
                     )
                 )
             elif path == "/rest/api/2/search":
@@ -142,7 +163,7 @@ class FakeJiraHandler(BaseHTTPRequestHandler):
         if assignee:
             self.write(lambda body: board.assign(
                 assignee.group(1),
-                body["name"]
+                self.login(body)
             ))
         elif path == "/rest/agile/1.0/issue/rank":
             self.write(lambda body: board.rank(
@@ -193,13 +214,27 @@ class FakeJiraHandler(BaseHTTPRequestHandler):
             return
         self.send_body(204, b"", None)
 
+    def login(self, body):
+        """Who an assignment names: a login on Server, an account id on Cloud (None unassigns)."""
+        if not self.server.cloud:
+            return body["name"]
+        account = body["accountId"]
+        if account is None:
+            return None
+        board = self.server.board
+        login = cloud_dialect.login_of(account, board.data.PEOPLE)
+        if login is None:
+            raise JiraRefusal([], {"assignee": f"User '{account}' does not exist."})
+        return login
+
     def not_served(self):
         self.send_json(404, {"errorMessages": [f"Not served by the demo Jira: {self.command} {self.path}"]})
 
     def authenticated(self):
-        if self.headers.get("Authorization", "").startswith("Bearer "):
+        scheme = "Basic " if self.server.cloud else "Bearer "
+        if self.headers.get("Authorization", "").startswith(scheme):
             return True
-        self.send_json(401, {"errorMessages": ["You are not authenticated: any bearer token will do."]})
+        self.send_json(401, {"errorMessages": [f"You are not authenticated: any {scheme.strip()} credentials will do."]})
         return False
 
     def send_image(self, svg):
@@ -213,6 +248,11 @@ class FakeJiraHandler(BaseHTTPRequestHandler):
             status,
             payload
     ):
+        if self.server.cloud and status == 200:
+            payload = cloud_dialect.translate(
+                unquote(urlsplit(self.path).path),
+                payload
+            )
         self.send_body(
             status,
             json.dumps(payload).encode(),
@@ -271,12 +311,14 @@ def start(
         port,
         scenario,
         activity_s,
-        quiet
+        quiet,
+        cloud=False
 ):
     """Starts the fake Jira in background threads; returns the server (its base_url, its board)."""
     server = FakeJiraServer(
         port,
-        scenario
+        scenario,
+        cloud
     )
     server.quiet = quiet
     threading.Thread(

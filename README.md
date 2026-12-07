@@ -11,8 +11,8 @@ Created and maintained by [Yann Robert](https://github.com/YannRobert) · Websit
 or [try it](#trying-it-without-jira) without a Jira.*
 
 **A blazing-fast alternative to the Jira web UI for your sprint board.** It shows the board of a
-Jira Server / Data Center sprint — columns, issues, epics, and a detail panel with description, comments
-and history — and every click answers instantly.
+Jira Server / Data Center or Jira Cloud sprint — columns, issues, epics, and a detail panel with description,
+comments and history — and every click answers instantly.
 
 **How it works.** It is a small proxy that runs on your machine (Python, standard library only). It
 keeps a local cache of the Jira data it shows and refreshes it regularly in the background, so the page
@@ -85,14 +85,20 @@ This opens a fictional board (an imaginary online bookshop and its team), served
 that runs on your machine: no Jira, no token, no configuration. Its history is placed relative to the
 moment you start it, and colleagues keep moving issues and commenting while it runs, so that the live
 refresh, the stand-up and the notifications have something to show. Moves, ranking, assignments and
-planning from the backlog work; nothing is kept once it stops. `python3 demo/run.py --help` lists the options and the other boards.
+planning from the backlog work; nothing is kept once it stops. `python3 demo/run.py --cloud` makes the fake
+Jira answer as Jira Cloud. `python3 demo/run.py --help` lists the options and the other boards.
 
 ## Requirements
 
 - **Python 3.8+** (nothing to install).
-- **Jira Server or Data Center** (the tool relies on the board's `greenhopper` API, which Jira Cloud lacks).
-- A **Jira personal access token** in the `JIRA_PAT` environment variable
-  (Jira: avatar > Profile > Personal Access Tokens > Create token).
+- **Jira Server, Data Center or Cloud**, with a Scrum board.
+- Credentials in the environment, which depend on the Jira:
+  - **Server / Data Center**: a personal access token in `JIRA_PAT`
+    (Jira: avatar > Profile > Personal Access Tokens > Create token).
+  - **Cloud**: the e-mail of your Atlassian account in `JIRA_EMAIL`, and an API token in `JIRA_API_TOKEN`
+    (<https://id.atlassian.com/manage-profile/security/api-tokens> > Create API token, without scopes).
+
+  Both kinds may be set side by side: Camelopard uses the one its Jira takes.
 
 ## Configuration
 
@@ -110,7 +116,8 @@ Creating it takes a few minutes with a text editor:
    first. On Linux:
    `mkdir -p ~/.config/camelopard && cp camelopard.example.json ~/.config/camelopard/config.json`
 2. **`jiraHost`**: the address of Jira, as in your browser before `/browse/…` or `/secure/…`.
-3. **`boardId`**: open the board in Jira; it is the number after `rapidView=` in the address bar.
+3. **`boardId`**: open the board in Jira; it is the number after `rapidView=` in the address bar (on Cloud,
+   the number after `/boards/`).
 4. **`fields`**: while logged in to Jira, open `<jiraHost>/rest/api/2/field` in the browser. It lists
    every field as JSON: search (Ctrl+F) for the name shown on an issue, for instance `Story Points`, and
    copy its `"id"` (`customfield_…`). Remove the roles you do not need; `"fields": {}` is valid.
@@ -129,7 +136,10 @@ Creating it takes a few minutes with a text editor:
 }
 ```
 
-- `jiraHost`: URL of the Jira instance.
+- `jiraHost`: URL of the Jira instance. A Cloud site (`https://<site>.atlassian.net`) is recognised as
+  such.
+- `cloud` (optional): `true` for a Cloud site under a domain of its own, `false` to treat an
+  `atlassian.net` address as Server / Data Center. Left out, the address decides.
 - `boardId`: id of the board, the `rapidView=` of its URL.
 - `fields`: custom fields shown in the detail panel. Their id differs from one instance to another
   (step 4 above). A role left out is not shown.
@@ -159,7 +169,8 @@ Creating it takes a few minutes with a text editor:
 - `recentMinutes` (optional, default `120`): the cards of issues changed in Jira for less than this many
   minutes get a colored edge on their right side, so that what colleagues just changed catches the eye. `0` turns it off.
 - `automation` (optional): the logins of the accounts Jira's automation rules act as, for instance
-  `["automation"]`. Nothing in Jira tells them from a person: listed here, they are set apart at the end of
+  `["automation"]`; on Cloud, which has no logins, their account ids (the end of the address of their
+  profile page, `…/jira/people/<account id>`). Nothing in Jira tells them from a person: listed here, they are set apart at the end of
   the stand-up's round, after the unassigned issues, and the round passes over them; what they did is shown
   when they are picked.
 
@@ -167,10 +178,11 @@ Creating it takes a few minutes with a text editor:
 
 ## Running
 
-- **Windows**: double-click `open.cmd` (after running `setx JIRA_PAT "the-token"` once). For a
+- **Windows**: double-click `open.cmd` (after running `setx JIRA_PAT "the-token"` once, or for Cloud
+  `setx JIRA_EMAIL "your-atlassian-e-mail"` and `setx JIRA_API_TOKEN "the-token"`). For a
   shortcut: right-click > Send to > Desktop, then rename it "Camelopard".
 - **Linux / macOS**: `./open.sh` (after adding `export JIRA_PAT="the-token"` to `~/.profile` or
-  `~/.zshrc`).
+  `~/.zshrc`, or for Cloud `export JIRA_EMAIL="your-atlassian-e-mail" JIRA_API_TOKEN="the-token"`).
 
 The launcher finds Python, starts the server and opens the browser; launching it again simply reopens
 the board. Options are passed through (`./open.sh --port 9101`). Without a launcher:
@@ -191,7 +203,7 @@ Nothing here needs administrator rights: the server runs as you.
 
 - **Linux**: a systemd user service. The token goes in a file only you can read, since a service does not
   read `~/.profile`: `install -m 600 /dev/null ~/.config/sprint-board.env`, then write
-  `JIRA_PAT=the-token` in it. Then create `~/.config/systemd/user/sprint-board.service` (adapt the path to the
+  `JIRA_PAT=the-token` in it (for Cloud, `JIRA_EMAIL=…` and `JIRA_API_TOKEN=…` on two lines). Then create `~/.config/systemd/user/sprint-board.service` (adapt the path to the
   repository) and run `systemctl --user enable --now sprint-board`:
 
   ```ini
@@ -223,7 +235,7 @@ Nothing here needs administrator rights: the server runs as you.
   ```
 
 - **macOS**: a LaunchAgent, `~/Library/LaunchAgents/sprint-board.plist`, running `python3 -u -m camelopard --quiet`
-  in the repository's `src` directory with `JIRA_PAT` in its `EnvironmentVariables`, and `RunAtLoad`
+  in the repository's `src` directory with `JIRA_PAT` (or `JIRA_EMAIL` and `JIRA_API_TOKEN`) in its `EnvironmentVariables`, and `RunAtLoad`
   set; then `launchctl load ~/Library/LaunchAgents/sprint-board.plist`. Keep the file `chmod 600`: it holds the token.
 - **Windows**: a shortcut to `open.cmd` in the startup folder (`Win+R`, `shell:startup`); it also opens
   the browser.
@@ -258,7 +270,8 @@ ignored, part of a word is enough). Keywords narrow a word to one field, and a l
 
 ```
 browser ──► http://localhost:8766 ──► Jira
-            (src/camelopard)              (JIRA_PAT as Bearer)
+            (src/camelopard)              (JIRA_PAT as Bearer, or on Cloud
+                                           JIRA_EMAIL:JIRA_API_TOKEN as Basic)
 ```
 
 | Route | Purpose |
@@ -328,11 +341,12 @@ It is a cache: it can be deleted, and it rebuilds itself at the next launch.
 ## Security
 
 - The server only listens on `127.0.0.1`; any other `Host` header is rejected (DNS rebinding).
-- The PAT never leaves the server: the browser never sees it.
+- The PAT, or on Cloud the e-mail and API token, never leaves the server: the browser never sees it.
 - Only `GET` is relayed, and only to the paths the page reads.
 - The only four writes (`PUT /rank`, `PUT /assignee`, `PUT /transition` and `PUT /sprint`) require the
   same origin and a JSON body; the server builds the Jira request itself from validated values (issue keys,
-  a user login, a status id, whose path is made of the transitions Jira offers, a sprint id).
+  a user login or Cloud account id, a status id, whose path is made of the transitions Jira offers, a sprint
+  id).
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 

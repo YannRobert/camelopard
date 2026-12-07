@@ -19,7 +19,9 @@ cd src && python3 -m camelopard --port 9101
 Without access to a Jira, `python3 demo/run.py` runs Camelopard against a fake one (see `demo/`), with the
 same page and server. `--scenario supplier` serves a heavy board instead (300 issues, 16 columns, 24
 people, 42 quick filters, long specifications and comment threads): check a page change there too, so it
-holds up on crowded boards without getting in the way on simple ones.
+holds up on crowded boards without getting in the way on simple ones. `--cloud` has the fake Jira answer as
+Jira Cloud does (`demo/fakejira/cloud.py`): the browser tests run every scenario both ways, since a change
+that reads Jira must hold on Server / Data Center and on Cloud alike.
 
 The page's files (`src/camelopard/static/`) are re-read on every request: a change shows up on the next
 reload, without restarting the server.

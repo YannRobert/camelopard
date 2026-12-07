@@ -253,7 +253,10 @@ class Demo:
         self.url = f"http://127.0.0.1:{port}/"
         self.mirror_dir = tempfile.TemporaryDirectory(prefix="camelopard-screenshots-")
         self.camelopard = run.start_camelopard(
-            scenario,
+            run.config_of(
+                scenario,
+                self.mirror_dir.name
+            ),
             self.jira.base_url,
             port,
             self.mirror_dir.name,

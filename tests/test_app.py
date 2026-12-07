@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from camelopard import app
+from camelopard.app import credentials, is_cloud_host
 from camelopard.constants import DEFAULT_RECENT_MINUTES, DEFAULT_SYNC_INTERVAL_S, DEFAULT_WATCH_INTERVAL_S
 from camelopard.handler import make_handler
 from camelopard.mirror import IssueMirror, run_background_sync
@@ -163,6 +164,7 @@ class MainTest(unittest.TestCase):
             {
                 "jira_host": "https://jira.example.com",
                 "jira_token": "secret-pat",
+                "jira_email": None,
                 "quiet": True,
                 "recent_minutes": 30,
                 "public": {
@@ -171,6 +173,7 @@ class MainTest(unittest.TestCase):
                     "fields": {"developer": "customfield_1"},
                     "views": [{"label": "Dev", "from": "To do"}],
                     "automation": ["robot"],
+                    "cloud": False,
                 },
             }
         )
@@ -210,7 +213,7 @@ class MainTest(unittest.TestCase):
         self.assertEqual(settings["recent_minutes"], DEFAULT_RECENT_MINUTES)
         self.assertEqual(
             settings["public"],
-            {"jiraWeb": "https://jira.example.com", "boardId": 3, "fields": {}, "views": [], "automation": []}
+            {"jiraWeb": "https://jira.example.com", "boardId": 3, "fields": {}, "views": [], "automation": [], "cloud": False}
         )
 
     def test_default_configuration_file_is_read(self):
@@ -398,3 +401,38 @@ class MainTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DeploymentTest(unittest.TestCase):
+
+    def test_atlassian_sites_are_cloud(self):
+        self.assertTrue(is_cloud_host("https://example.atlassian.net"))
+        self.assertTrue(is_cloud_host("https://example.atlassian.net/"))
+
+    def test_any_other_host_is_server(self):
+        for host in ("https://jira.example.com", "http://127.0.0.1:8768", "https://atlassian.net.example.com"):
+            with self.subTest(host):
+                self.assertFalse(is_cloud_host(host))
+
+
+class CredentialsTest(unittest.TestCase):
+
+    ALL = {"JIRA_PAT": "pat", "JIRA_EMAIL": "someone@example.com", "JIRA_API_TOKEN": "api-token"}
+
+    def test_server_takes_the_pat_even_with_cloud_credentials_set(self):
+        with mock.patch.dict(os.environ, self.ALL, clear=True):
+            self.assertEqual(credentials(cloud=False), (None, "pat"))
+
+    def test_cloud_takes_the_email_and_api_token_even_with_a_pat_set(self):
+        with mock.patch.dict(os.environ, self.ALL, clear=True):
+            self.assertEqual(credentials(cloud=True), ("someone@example.com", "api-token"))
+
+    def test_missing_credentials_stop_the_server(self):
+        for cloud, environment in (
+            (False, {"JIRA_EMAIL": "someone@example.com", "JIRA_API_TOKEN": "api-token"}),
+            (True, {"JIRA_PAT": "pat"}),
+            (True, {"JIRA_API_TOKEN": "api-token"}),
+        ):
+            with self.subTest(cloud=cloud, environment=sorted(environment)):
+                with mock.patch.dict(os.environ, environment, clear=True), self.assertRaises(SystemExit):
+                    credentials(cloud)

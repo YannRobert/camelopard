@@ -32,7 +32,8 @@ class IssueMirror:
             jira,
             board_id,
             fields,
-            watch_interval_s=DEFAULT_WATCH_INTERVAL_S
+            watch_interval_s=DEFAULT_WATCH_INTERVAL_S,
+            cloud=False
     ):
         self._issues = Path(directory) / str(board_id) / "issues"
         self._state_file = Path(directory) / str(board_id) / "sync-state.json"
@@ -40,6 +41,7 @@ class IssueMirror:
         self._jira = jira
         self._board_id = board_id
         self._fields = fields
+        self._cloud = cloud
         self.watch_interval_s = watch_interval_s
         # How long the last pass vouches for the copies it found unchanged: until the next one is due.
         self.checked_fresh_s = watch_interval_s + CHECKED_MARGIN_S
@@ -233,6 +235,9 @@ class IssueMirror:
             light=False
     ):
         expand = "" if light else f"&expand={ISSUE_EXPAND}"
+        if self._cloud:
+            yield from self._search_cloud(f"jql={quote(jql)}&fields={fields or self._fields}{expand}")
+            return
         start = 0
         while True:
             page = self._jira.get_json(
@@ -245,7 +250,23 @@ class IssueMirror:
             if not page["issues"] or start >= page["total"]:
                 return
 
+    def _search_cloud(self, query):
+        # Cloud has retired rest/api/2/search (410 Gone): its successor pages with a token, and gives no total.
+        token = None
+        while True:
+            page = self._jira.get_json(
+                f"rest/api/2/search/jql?{query}&maxResults={SEARCH_PAGE_SIZE}"
+                + (f"&nextPageToken={quote(token)}" if token else ""),
+                "sync"
+            )
+            yield from page["issues"]
+            token = page.get("nextPageToken")
+            if not page["issues"] or page.get("isLast", True) or not token:
+                return
+
     def _write(self, issue):
+        if self._cloud:
+            name_people(issue)
         # Only the workflow's graph needs them: the transitions of the moment are read again before a move.
         transitions = issue.pop("transitions", None)
         if transitions is not None:
@@ -333,6 +354,20 @@ def issue_changes(
             })
     changes.sort(key=lambda change: change["at"])
     return changes
+
+
+def name_people(value):
+    """Gives every Cloud user object of an issue the login Server / Data Center has, its account id: Cloud
+    has no login. Everything after the copy, here and in the page, then knows people by "name" alone."""
+    if isinstance(value, dict):
+        if "accountId" in value and "name" not in value:
+            value["name"] = value["accountId"]
+        for item in value.values():
+            name_people(item)
+    elif isinstance(value, list):
+        for item in value:
+            name_people(item)
+    return value
 
 
 def person(user):

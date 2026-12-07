@@ -22,6 +22,10 @@ import {
   STATUS_TICK_MS,
   timeline,
   toJiraDate,
+  agileEpic,
+  entitiesOfIssues,
+  loginOf,
+  sprintDate,
 } from "./logic.mjs";
 
 const CONFIG = JSON.parse(document.getElementById("config").textContent);
@@ -170,7 +174,8 @@ const CRITERIA = [
 const CRITERION_SHOWN = 8;
 const CRITERION_VALUE = Object.fromEntries(CRITERIA.map(c => [c.id, c.valueOf]));
 const ASSIGNEE_IS_ME = /^\s*assignee\s*(?:=\s*currentUser\(\)|in\s*\(\s*currentUser\(\)\s*\))\s*$/i;
-const ASSIGNEE_IS = /^\s*assignee\s*=\s*(?:"([^"]+)"|([\w.@-]+))\s*$/i;
+// Unquoted, a Cloud account id ("557058:…") keeps its colon.
+const ASSIGNEE_IS = /^\s*assignee\s*=\s*(?:"([^"]+)"|([\w.@:-]+))\s*$/i;
 const ASSIGNEE_NOT_IN = /^\s*assignee\s+not\s+in\s*\(([^)]*)\)\s*$/i;
 const ASSIGNEE_EMPTY = /^\s*assignee\s+(?:is\s+(?:empty|null)|=\s*(?:empty|null))\s*$/i;
 // "labels = x", "issuetype in (Bug, Task)": what the board already shows, so the page evaluates them instead
@@ -336,7 +341,7 @@ async function ensureMeta() {
   state.meta = {
     at: Date.now(),
     boardName: model.name ?? model.rapidView?.name ?? `Board ${CONFIG.boardId}`,
-    me: me.name,
+    me: loginOf(me),
     meName: me.displayName,
     meAvatar: me.avatarUrls?.["48x48"] ?? null,
     quickFilters: (model.quickFilterConfig?.quickFilters ?? []).map(f => ({ id: f.id, name: f.name, query: f.query, description: f.description })),
@@ -507,7 +512,7 @@ async function pagedLabels(
   }
 }
 
-const personOf = user => user && { login: user.name, name: user.displayName, avatar: user.avatarUrls?.["48x48"] };
+const personOf = user => user && { login: loginOf(user), name: user.displayName, avatar: user.avatarUrls?.["48x48"] };
 
 // Every issue of a sprint, in rank order, through the agile API's pages of 50; narrowed by a JQL if given.
 async function sprintIssues(
@@ -533,7 +538,8 @@ async function fetchPlannedBoard(sprintId) {
   const [issues, filterKeys] = await Promise.all([
     sprintIssues(
       sprintId,
-      ["summary", "issuetype", "priority", "status", "assignee", "reporter", "labels", "epic", points].filter(Boolean).join(",")
+      // Cloud's team-managed projects hold the epic in "parent", not in "epic".
+      ["summary", "issuetype", "priority", "status", "assignee", "reporter", "labels", "epic", CONFIG.cloud && "parent", points].filter(Boolean).join(",")
     ),
     fetchFilterKeys(
       sprintId,
@@ -556,7 +562,8 @@ async function fetchPlannedBoard(sprintId) {
     board.types[f.issuetype.id] ??= { name: f.issuetype.name, url: f.issuetype.iconUrl };
     if (f.priority) board.priorities[f.priority.id] ??= { name: f.priority.name, url: f.priority.iconUrl };
     board.statuses[f.status.id] ??= { name: f.status.name, category: f.status.statusCategory?.key };
-    if (f.epic) board.epics[f.epic.id] ??= { key: f.epic.key, text: f.epic.name, color: f.epic.color?.key };
+    const epic = agileEpic(f);
+    if (epic) board.epics[epic.id] ??= { key: epic.key, text: epic.text, color: epic.color };
     return {
       key,
       summary: f.summary,
@@ -567,7 +574,7 @@ async function fetchPlannedBoard(sprintId) {
       assignee: assignee?.login ?? null,
       assigneeName: assignee?.name ?? null,
       avatar: assignee?.avatar ?? null,
-      epicId: f.epic?.id ?? null,
+      epicId: epic?.id ?? null,
       points: points ? f[points] ?? null : null,
       labels: f.labels ?? [],
       reporter: reporter?.login ?? null,
@@ -607,7 +614,7 @@ function toBoard(
     sprints: raw.sprintsData.sprints.map(s => ({ id: s.id, name: s.name, start: s.startDate, end: s.endDate, days: s.daysRemaining, goal: s.goal })),
     columns: raw.columnsData.columns.map(c => ({ name: c.name, statusIds: c.statusIds })),
     issues: raw.issuesData.issues.filter(i => !i.hidden).map(toIssue),
-    ...toEntities(raw.entityData),
+    ...(raw.entityData ? toEntities(raw.entityData) : entitiesOfIssues(raw.issuesData.issues)),
     filterKeys: {},
   };
 }
@@ -621,10 +628,12 @@ function toIssue(raw) {
     priorityId: raw.priorityId,
     statusId: raw.statusId,
     done: raw.done,
-    assignee: raw.assignee ?? null,
+    // On Cloud, "assignee" is a legacy user key no other request knows: the account id is the login.
+    assignee: (CONFIG.cloud ? raw.assigneeAccountId : raw.assignee) ?? null,
     assigneeName: raw.assigneeName ?? null,
     avatar: raw.avatarUrl ?? null,
-    epicId: raw.epicId ?? null,
+    // Cloud gives no epicId: the epic's id is in the epic field it repeats on the issue.
+    epicId: (CONFIG.cloud ? raw.epicField?.issueId : raw.epicId) ?? null,
     points: raw.estimateStatistic?.statFieldValue?.value ?? null,
   };
 }
@@ -653,15 +662,15 @@ function toBacklog(raw) {
         id: s.id,
         name: s.name,
         state: s.state,
-        start: s.startDate,
-        end: s.endDate,
+        start: sprintDate(s.startDate),
+        end: sprintDate(s.endDate),
         goal: s.goal,
         keys: keysIn(s.id),
       })),
       { id: null, name: "Backlog", keys: keysIn(null) },
     ],
     issues: issues.map(toIssue),
-    ...toEntities(raw.entityData),
+    ...(raw.entityData ? toEntities(raw.entityData) : entitiesOfIssues(raw.issues, raw.epicData?.epics)),
     filterKeys: {},
   };
 }
@@ -1222,7 +1231,8 @@ function renderPeopleMenu() {
     const content = p.id === null
       ? `<span class="name">Everyone</span>`
       : `${avatar(p.login, p.fullName, p.avatar)}<span class="name">${escapeHtml(p.name)}</span>` +
-        `<span class="login">${escapeHtml(p.login)}</span>`;
+        // A Cloud account id tells nobody who it is.
+        (CONFIG.cloud ? "" : `<span class="login">${escapeHtml(p.login)}</span>`);
     const classes = [p.id === null ? "everyone" : "", p.apart ? "apart" : "", index === active ? "active" : ""].filter(Boolean).join(" ");
     return `<li role="option" id="people-option-${index}" data-index="${index}" class="${classes}" ` +
       `aria-selected="${selected}"${p.detected ? ` title="${escapeHtml(p.fullName)}: on the board's issues, with no quick filter of the board's"` : ""}>${content}</li>`;
@@ -1938,6 +1948,8 @@ function assignHues(board) {
 function personalAvatar(url) {
   if (!url) return null;
   if (/gravatar\.com/.test(url)) return url.replace(/([?&])d=[^&]*/, "$1d=404");
+  // Cloud's own avatars: a photo, unless it is the picture of the initials Cloud draws for everyone.
+  if (/\.atl-paas\.net\//.test(url)) return /\/initials\//.test(url) ? null : url;
   return /[?&]ownerId=/.test(url) ? url : null;
 }
 
@@ -4661,8 +4673,8 @@ async function searchPeople(query) {
   try {
     // Dots encoded: the relay refuses any path containing "..", a query included.
     const users = await jira(`rest/api/2/user/assignable/search?issueKey=${encodeURIComponent(picker.key)}` +
-      `&username=${encodeURIComponent(query).replace(/\./g, "%2E")}&maxResults=${PEOPLE_SEARCH_SIZE}`);
-    picker.remote = users.filter(u => u.active !== false).map(u => ({ login: u.name, name: u.displayName || u.name, avatar: u.avatarUrls?.["48x48"] ?? null }));
+      `&${CONFIG.cloud ? "query" : "username"}=${encodeURIComponent(query).replace(/\./g, "%2E")}&maxResults=${PEOPLE_SEARCH_SIZE}`);
+    picker.remote = users.filter(u => u.active !== false).map(u => ({ login: loginOf(u), name: u.displayName || loginOf(u), avatar: u.avatarUrls?.["48x48"] ?? null }));
     picker.remoteQuery = query;
   } catch (error) {
     picker.searchError = error.message;

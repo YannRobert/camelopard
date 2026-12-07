@@ -8,6 +8,7 @@ import time
 import unittest
 import urllib.request
 from pathlib import Path
+from urllib.parse import quote
 
 try:
     from playwright.sync_api import expect, sync_playwright
@@ -20,6 +21,7 @@ sys.path.insert(
     str(ROOT / "demo")
 )
 import run  # noqa: E402
+from fakejira import cloud as cloud_dialect  # noqa: E402
 from fakejira import server as fakejira  # noqa: E402
 
 SCENARIO = run.DEFAULT_SCENARIO
@@ -43,6 +45,9 @@ def free_port():
 class BoardTest(unittest.TestCase):
     """What a user does on the board, key by key, as the browser sees it."""
 
+    # Jira Server / Data Center; CloudBoardTest runs every scenario again against Jira Cloud.
+    CLOUD = False
+
     @classmethod
     def setUpClass(cls):
         # No colleagues at work (activity 0): the board stays as the dataset sets it for the whole run.
@@ -50,7 +55,8 @@ class BoardTest(unittest.TestCase):
             0,
             dataset,
             0,
-            True
+            True,
+            cls.CLOUD
         )
         # Someone who acts on the sprint without any issue assigned, before the local copy is first filled:
         # Jira's automation account.
@@ -66,14 +72,18 @@ class BoardTest(unittest.TestCase):
         cls.server = subprocess.Popen(
             [
                 sys.executable, "-m", "camelopard",
-                "--config", str(run.SCENARIOS_DIR / SCENARIO / "config.json"),
+                "--config", str(run.config_of(
+                    SCENARIO,
+                    cls.mirror.name,
+                    cls.CLOUD
+                )),
                 "--jira-host", cls.jira.base_url,
                 "--port", str(port),
                 "--mirror-dir", cls.mirror.name,
                 "--quiet",
             ],
             cwd=ROOT / "src",
-            env={**os.environ, "JIRA_PAT": run.DEMO_TOKEN},
+            env={**os.environ, **run.credentials(cls.CLOUD)},
         )
         cls.wait_for_server()
         cls.playwright = sync_playwright().start()
@@ -118,6 +128,10 @@ class BoardTest(unittest.TestCase):
         self.addCleanup(lambda: self.assertEqual(self.errors, []))
         self.page.goto(self.url)
         self.page.locator("#board .card[data-key]").first.wait_for()
+
+    def login_of(self, login):
+        """How Jira knows someone: by login on Server, by account id on Cloud."""
+        return cloud_dialect.account_id(login) if self.CLOUD else login
 
     def cards(self):
         return self.page.locator("#board .card[data-key]")
@@ -288,7 +302,7 @@ class BoardTest(unittest.TestCase):
         newcomer.click()
         expect(self.page.locator("#people-filter")).to_contain_text(dataset.PEOPLE[dataset.NEWCOMER].split()[0])
         self.assertIn(
-            f"qf=%40{dataset.NEWCOMER}",
+            f"qf=%40{quote(self.login_of(dataset.NEWCOMER))}",
             self.page.url
         )
         avatars = self.page.locator("#board .card[data-key] .avatar").evaluate_all("els => els.map(e => e.title)")
@@ -355,7 +369,7 @@ class BoardTest(unittest.TestCase):
         self.page.keyboard.press("Enter")
         expect(self.page.locator("#panel")).to_be_visible()
         self.page.keyboard.press("j")
-        self.assertEqual(self.page.evaluate("window.opened"), [f"{dataset_web()}/browse/{key}"])
+        self.assertEqual(self.page.evaluate("window.opened"), [f"{self.jira.base_url}/browse/{key}"])
 
     def test_comments_and_history_mix_in_time_order_and_stay_so(self):
         # An issue of the sprint with both, so that the stream mixes something.
@@ -522,5 +536,8 @@ class BoardTest(unittest.TestCase):
         expect(self.page.locator("#board-shortcuts-panel")).to_be_hidden()
 
 
-def dataset_web():
-    return BoardTest.jira.base_url
+class CloudBoardTest(BoardTest):
+    """The same scenarios, against the fake Jira speaking as Jira Cloud: people known by account id, the
+    board's entities on its issues, the search paged by token."""
+
+    CLOUD = True

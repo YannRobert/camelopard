@@ -20,6 +20,10 @@ RELAYED_PREFIXES = (
     "secure/attachment/",
     "secure/thumbnail/",
     "images/",
+    # Jira Cloud's issue type icons and attachments, which it serves under the REST API.
+    "rest/api/2/universal_avatar/view/",
+    "rest/api/2/attachment/content/",
+    "rest/api/2/attachment/thumbnail/",
 )
 # Type and priority icons, avatars, attachments: Jira gives a new URL when the image changes (avatarId,
 # attachment id), so the browser keeps them for a week, without revalidating them on reload (immutable),
@@ -27,6 +31,8 @@ RELAYED_PREFIXES = (
 # machine, a cache of its own would only duplicate it.
 IMAGE_MAX_AGE_S = 7 * 24 * 3600
 UPSTREAM_TIMEOUT_S = 30
+# Jira Cloud sites live under Atlassian's domain; one elsewhere sets "cloud" in the configuration.
+CLOUD_HOST_SUFFIX = ".atlassian.net"
 # A connection idle for longer is closed rather than reused: the proxy or the server has probably already
 # dropped it, and trying it would cost a round trip for nothing.
 UPSTREAM_IDLE_S = 30
@@ -134,8 +140,19 @@ MAX_TRANSITION_STEPS = 20
 # Jira Server / Data Center login: letters (accented included), digits and the usual separators. Kept
 # narrow on purpose: whatever the page sends, only something shaped like a login reaches a Jira write.
 USER_LOGIN = re.compile(r"^[\w.@+'-]{1,255}\Z")
+# Jira Cloud account id, what Cloud names people by: "557058:" then a UUID, or 24 hex digits for older accounts.
+ACCOUNT_ID = re.compile(r"^[0-9A-Za-z:-]{1,128}\Z")
 MAX_WRITE_BODY_BYTES = 4096
 # Windows of the counter of requests to Jira, like the load average: 1, 5 and 15 minutes.
 METER_WINDOWS_S = (60, 5 * 60, 15 * 60)
 # Relayed prefixes that are only images (icons, avatars, thumbnails): counted apart from data.
-IMAGE_PREFIXES = ("secure/viewavatar", "secure/useravatar", "secure/thumbnail/", "secure/attachment/", "images/")
+IMAGE_PREFIXES = (
+    "secure/viewavatar",
+    "secure/useravatar",
+    "secure/thumbnail/",
+    "secure/attachment/",
+    "images/",
+    "rest/api/2/universal_avatar/view/",
+    "rest/api/2/attachment/content/",
+    "rest/api/2/attachment/thumbnail/",
+)

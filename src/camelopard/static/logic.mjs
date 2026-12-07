@@ -462,3 +462,43 @@ export function matchesCriteria(
 ) {
   return Object.entries(picked).every(([id, values]) => !values.size || values.has(String(valueOf[id](issue) ?? "")));
 }
+
+// ---------- Jira Cloud ----------
+
+// Who a Jira user is: their login on Server / Data Center, their account id on Cloud, which has no login.
+// The login first: Server's answers stay read as they always were, whatever else they carry.
+export const loginOf = user => user ? user.name ?? user.accountId ?? null : null;
+
+// A sprint's date in the backlog: Cloud writes the word "None" for a sprint not scheduled yet.
+export const sprintDate = value => value === "None" ? null : value ?? null;
+
+// The agile API names an epic's colour "color_7" where the board says "ghx-label-7": one palette, two names.
+export const epicColorKey = key => key?.replace(/^color_/, "ghx-label-") ?? null;
+
+// The board's and the backlog's types, priorities, statuses and epics, read from their issues: Cloud repeats
+// them on every issue instead of listing them once (entityData), which it does not send. The backlog's epics
+// (epicData) carry a colour the board's issues lack in team-managed projects.
+export function entitiesOfIssues(
+  issues,
+  epics = []
+) {
+  const entities = { types: {}, priorities: {}, statuses: {}, epics: {} };
+  for (const issue of issues) {
+    entities.types[issue.typeId] ??= { name: issue.typeName, url: issue.typeUrl };
+    if (issue.priorityId) entities.priorities[issue.priorityId] ??= { name: issue.priorityName, url: issue.priorityUrl };
+    entities.statuses[issue.statusId] ??= { name: issue.statusName, category: issue.status?.statusCategory?.key };
+    const epic = issue.epicField;
+    if (epic?.issueId) entities.epics[epic.issueId] ??= { key: epic.epicKey, text: epic.summary ?? epic.text, color: epic.epicColor };
+  }
+  for (const epic of epics) entities.epics[epic.id] = { key: epic.key, text: epic.summary, color: epic.epicColor ?? entities.epics[epic.id]?.color };
+  return entities;
+}
+
+// The epic of an issue read from the agile API. Cloud gives its title as "summary" ("name" is empty), and
+// leaves "epic" empty in team-managed projects, where the epic is the issue's parent.
+export function agileEpic(fields) {
+  const { epic, parent } = fields;
+  if (epic) return { id: epic.id, key: epic.key, text: epic.name || epic.summary, color: epicColorKey(epic.color?.key) };
+  if (parent?.fields?.issuetype?.hierarchyLevel === 1) return { id: parent.id, key: parent.key, text: parent.fields.summary, color: null };
+  return null;
+}

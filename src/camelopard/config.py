@@ -42,12 +42,14 @@ def validate(
         config,
         source
 ):
-    unknown = set(config) - {"jiraHost", "boardId", "fields", "views", "recentMinutes", "automation"}
+    unknown = set(config) - {"jiraHost", "cloud", "boardId", "fields", "views", "recentMinutes", "automation"}
     if unknown:
         raise ConfigError(f"{source}: unknown key(s): {', '.join(sorted(unknown))}")
     host = config.get("jiraHost")
     if host is not None and not (isinstance(host, str) and re.match(r"^https?://[^/?#]+", host)):
         raise ConfigError(f"{source}: jiraHost must be an http(s)://… URL")
+    if not isinstance(config.get("cloud", False), bool):
+        raise ConfigError(f"{source}: cloud must be true or false")
     board = config.get("boardId")
     if board is not None and not (isinstance(board, int) and not isinstance(board, bool) and board > 0):
         raise ConfigError(f"{source}: boardId must be a positive integer")
@@ -69,7 +71,7 @@ def validate(
         and len(automation) <= MAX_AUTOMATION_ACCOUNTS
         and all(isinstance(login, str) and login.strip() for login in automation)
     ):
-        raise ConfigError(f"{source}: automation must be a list of Jira logins, {MAX_AUTOMATION_ACCOUNTS} at most")
+        raise ConfigError(f"{source}: automation must be a list of Jira logins (account ids on Cloud), {MAX_AUTOMATION_ACCOUNTS} at most")
     validate_views(
         config.get("views", []),
         source

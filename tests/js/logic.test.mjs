@@ -6,6 +6,11 @@ import { describe, it } from "node:test";
 import {
   DIFF_MAX_PAIRS,
   activityBy,
+  agileEpic,
+  entitiesOfIssues,
+  epicColorKey,
+  loginOf,
+  sprintDate,
   compactDuration,
   criterionValues,
   diffBlocks,
@@ -496,4 +501,60 @@ describe("matchesCriteria", () => {
   it("matches a missing value with the empty one", () => {
     assert.ok(matchesCriteria({ status: 1, reporter: null }, { reporter: new Set([""]) }, valueOf));
   });
+});
+
+// Jira Cloud: shapes copied from a Cloud site's answers, values invented.
+describe("loginOf", () => {
+  it("is the login on Server / Data Center", () => assert.equal(loginOf({ name: "jdoe", key: "JIRAUSER1" }), "jdoe"));
+  it("is the account id on Cloud, which has no login", () => assert.equal(loginOf({ accountId: "557058:abc", displayName: "J" }), "557058:abc"));
+  it("keeps the login when an answer carries both", () => assert.equal(loginOf({ name: "jdoe", accountId: "557058:abc" }), "jdoe"));
+  it("is null for nobody", () => assert.equal(loginOf(null), null));
+});
+
+describe("epicColorKey", () => {
+  it("names the agile API's colour as the board does", () => assert.equal(epicColorKey("color_13"), "ghx-label-13"));
+  it("leaves the board's own name alone", () => assert.equal(epicColorKey("ghx-label-4"), "ghx-label-4"));
+  it("is null without a colour", () => assert.equal(epicColorKey(undefined), null));
+});
+
+describe("entitiesOfIssues", () => {
+  const issue = {
+    typeId: "10004", typeName: "Story", typeUrl: "t.svg",
+    priorityId: "2", priorityName: "High", priorityUrl: "p.svg",
+    statusId: "10001", statusName: "In Progress", status: { statusCategory: { key: "indeterminate" } },
+    epicField: { issueId: 10004, epicKey: "ABC-5", summary: "Checkout", epicColor: "ghx-label-7" },
+  };
+  it("reads every entity from the issues", () => {
+    assert.deepEqual(entitiesOfIssues([issue, { ...issue, priorityId: undefined, epicField: undefined }]), {
+      types: { 10004: { name: "Story", url: "t.svg" } },
+      priorities: { 2: { name: "High", url: "p.svg" } },
+      statuses: { 10001: { name: "In Progress", category: "indeterminate" } },
+      epics: { 10004: { key: "ABC-5", text: "Checkout", color: "ghx-label-7" } },
+    });
+  });
+  it("takes the backlog's epics, with their colour", () => {
+    const { epics } = entitiesOfIssues([{ ...issue, epicField: { ...issue.epicField, epicColor: undefined } }], [{ id: 10004, key: "ABC-5", summary: "Checkout", epicColor: "ghx-label-2" }]);
+    assert.deepEqual(epics, { 10004: { key: "ABC-5", text: "Checkout", color: "ghx-label-2" } });
+  });
+});
+
+describe("agileEpic", () => {
+  it("reads Server's epic, named", () => {
+    assert.deepEqual(agileEpic({ epic: { id: 9, key: "A-9", name: "Pay", summary: "Payments", color: { key: "ghx-label-3" } } }), { id: 9, key: "A-9", text: "Pay", color: "ghx-label-3" });
+  });
+  it("reads Cloud's epic, whose name is empty", () => {
+    assert.deepEqual(agileEpic({ epic: { id: 9, key: "A-9", name: "", summary: "Payments", color: { key: "color_13" } } }), { id: 9, key: "A-9", text: "Payments", color: "ghx-label-13" });
+  });
+  it("takes an epic parent, in a team-managed project", () => {
+    assert.deepEqual(agileEpic({ epic: null, parent: { id: "5", key: "A-5", fields: { summary: "Search", issuetype: { hierarchyLevel: 1 } } } }), { id: "5", key: "A-5", text: "Search", color: null });
+  });
+  it("ignores a sub-task's parent", () => {
+    assert.equal(agileEpic({ parent: { id: "6", key: "A-6", fields: { summary: "Story", issuetype: { hierarchyLevel: 0 } } } }), null);
+  });
+});
+
+describe("sprintDate", () => {
+  it("keeps a date", () => assert.equal(sprintDate("07/Dec/26 12:55 AM"), "07/Dec/26 12:55 AM"));
+  it("reads Cloud's \"None\" as no date", () => assert.equal(sprintDate("None"), null));
+  it("reads a missing date as none", () => assert.equal(sprintDate(undefined), null));
 });

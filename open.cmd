@@ -7,11 +7,17 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0src"
 
-if not defined JIRA_PAT (
-  echo JIRA_PAT is not set.
+rem Jira Server / Data Center takes a personal access token, Jira Cloud an e-mail and an API token: the
+rem server checks that the instance configured has its own.
+if not defined JIRA_PAT if not defined JIRA_API_TOKEN (
+  echo No Jira credentials: neither JIRA_PAT nor JIRA_API_TOKEN is set.
+  echo Jira Server / Data Center:
   echo  1. In Jira: avatar at the top right ^> Profile ^> Personal Access Tokens ^> Create token.
   echo  2. In a terminal: setx JIRA_PAT "the-token"
-  echo  3. Run this launcher again.
+  echo Jira Cloud:
+  echo  1. At https://id.atlassian.com/manage-profile/security/api-tokens: Create API token.
+  echo  2. In a terminal: setx JIRA_EMAIL "your-atlassian-e-mail" and setx JIRA_API_TOKEN "the-token"
+  echo Then run this launcher again.
   pause
   exit /b 1
 )

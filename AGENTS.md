@@ -31,7 +31,8 @@ file lists what must be respected when changing it.
   `same_origin()` and build the body sent to JIRA themselves (`write_jira()`,
   `send_to_jira()`). A new write follows the same pattern: body built
   server-side from validated inputs, never a body relayed as is.
-- The PAT must never reach the page (neither in the injected configuration nor in any response).
+- The PAT, and on Cloud the e-mail and API token, must never reach the page (neither in the injected
+  configuration nor in any response).
 
 ## Layout
 
@@ -50,7 +51,9 @@ file lists what must be respected when changing it.
   it. It serves only what the tool reads and writes: a new Jira read or write is added there too, and
   `tests/test_demo.py` runs the tool's own client and local copy against it. The server knows nothing of a
   board: what differs between scenarios goes in their dataset. Their data stays invented, never copied from a
-  real instance, even anonymised.
+  real instance, even anonymised. `fakejira/cloud.py` translates its answers into Jira Cloud's dialect
+  (account ids, no `entityData`, `search/jql`): a new read or write is checked against both, and the browser
+  tests run on both.
 - The configuration and the local copy live **outside the repository**, at each system's usual location
   (`paths.py`); never write there from the repository nor version them.
 

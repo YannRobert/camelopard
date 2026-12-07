@@ -1,4 +1,5 @@
 """The server's security checks, verified against a real local HTTP server and a fake Jira."""
+import base64
 import gzip
 import http.client
 import json
@@ -29,7 +30,10 @@ TOKEN = "secret-token"
 JIRA = "https://jira.example.com"
 
 
-class HandlerTest(unittest.TestCase):
+class HandlerCase(unittest.TestCase):
+    """A server on a fake Jira: Server / Data Center, or Cloud when EMAIL is set."""
+
+    EMAIL = None
 
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -37,6 +41,7 @@ class HandlerTest(unittest.TestCase):
         settings = {
             "jira_host": JIRA,
             "jira_token": TOKEN,
+            "jira_email": self.EMAIL,
             "quiet": True,
             "public": {"jiraWeb": JIRA, "boardId": 42, "fields": {"developer": "customfield_1"}, "views": []},
         }
@@ -44,7 +49,8 @@ class HandlerTest(unittest.TestCase):
             self.directory.name,
             FakeJira([{"key": "ABC-1", "fields": {"assignee": {"name": "alice"}}}]),
             42,
-            BASE_DETAIL_FIELDS
+            BASE_DETAIL_FIELDS,
+            cloud=self.EMAIL is not None
         )
         self.server = ThreadingHTTPServer(
             ("127.0.0.1", 0),
@@ -127,6 +133,9 @@ class HandlerTest(unittest.TestCase):
             payload,
             origin
         )
+
+
+class HandlerTest(HandlerCase):
 
     def test_page_has_injected_configuration_without_pat(self):
         status, body = self.call("GET", "/")
@@ -1105,3 +1114,55 @@ class HandlerTest(unittest.TestCase):
                     log.assert_not_called()
                 else:
                     log.assert_called_once_with("%s %s", "GET", "/stats")
+
+
+class CloudHandlerTest(HandlerCase):
+    """Jira Cloud: an e-mail and an API token rather than a PAT, people named by account id."""
+
+    EMAIL = "someone@example.com"
+    ACCOUNT = "557058:00000000-0000-4000-8000-000000000001"
+
+    def test_relay_authenticates_with_email_and_api_token(self):
+        status, _ = self.call("GET", "/jira/rest/api/2/myself")
+        self.assertEqual(status, 200)
+        request, = self.upstream.requests
+        self.assertEqual(
+            request["headers"]["Authorization"],
+            "Basic " + base64.b64encode(f"{self.EMAIL}:{TOKEN}".encode()).decode()
+        )
+
+    def test_page_has_neither_the_token_nor_the_email(self):
+        status, body = self.call("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertNotIn(TOKEN.encode(), body)
+        self.assertNotIn(self.EMAIL.encode(), body)
+
+    def test_relay_allows_clouds_icons_and_attachments(self):
+        for path in (
+            "rest/api/2/universal_avatar/view/type/issuetype/avatar/10315?size=medium",
+            "rest/api/2/attachment/content/10000",
+            "rest/api/2/attachment/thumbnail/10000",
+        ):
+            with self.subTest(path):
+                self.assertTrue(relay_allowed(path))
+        self.assertFalse(relay_allowed("rest/api/2/attachment/10000"))
+
+    def test_assignee_names_the_account_id(self):
+        self.upstream.response = (204, b"", {})
+        for account in (self.ACCOUNT, "0123456789abcdef01234567", None):
+            with self.subTest(account):
+                self.upstream.requests.clear()
+                status, _ = self.assign({"issue": "ABC-1", "assignee": account})
+                self.assertEqual(status, 200)
+                request, = self.upstream.requests
+                self.assertEqual(
+                    json.loads(request["body"]),
+                    {"accountId": account}
+                )
+
+    def test_assignee_refuses_what_is_no_account_id(self):
+        for account in ("alice bob", "élodie", "a/b", "x" * 129):
+            with self.subTest(account):
+                status, _ = self.assign({"issue": "ABC-1", "assignee": account})
+                self.assertEqual(status, 400)
+        self.assertEqual(self.upstream.requests, [])

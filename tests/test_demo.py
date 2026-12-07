@@ -11,7 +11,7 @@ import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from camelopard.jira import JiraClient
+from camelopard.jira import JiraClient, JiraError
 from camelopard.meter import RequestMeter
 from camelopard.mirror import IssueMirror, detail_fields
 from camelopard.upstream import UpstreamPool
@@ -22,6 +22,7 @@ sys.path.insert(
     str(Path(__file__).resolve().parents[1] / "demo")
 )
 import run  # noqa: E402
+from fakejira import cloud as cloud_dialect  # noqa: E402
 from fakejira import server as fakejira  # noqa: E402
 from fakejira.board import Board  # noqa: E402
 
@@ -380,3 +381,115 @@ class DemoContentTest(unittest.TestCase):
         morning = datetime.now().astimezone().replace(hour=9, minute=30)
         for later in (timedelta(hours=10), timedelta(days=1, hours=5), timedelta(days=4)):
             self.assertEqual(content(morning), content(morning + later))
+
+
+class CloudDemoJiraTest(unittest.TestCase):
+    """The fake Jira speaking as Jira Cloud, read by Camelopard's client and local copy in Cloud mode."""
+
+    def setUp(self):
+        self.jira = fakejira.FakeJiraServer(
+            0,
+            dataset,
+            cloud=True
+        )
+        self.jira.quiet = True
+        threading.Thread(
+            target=self.jira.serve_forever,
+            kwargs={"poll_interval": 0.05},
+            daemon=True
+        ).start()
+        self.addCleanup(self.jira.server_close)
+        self.addCleanup(self.jira.shutdown)
+        self.upstream = UpstreamPool(RequestMeter())
+        self.client = JiraClient(
+            self.jira.base_url,
+            run.DEMO_TOKEN,
+            self.upstream,
+            run.DEMO_EMAIL
+        )
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.mirror = IssueMirror(
+            directory.name,
+            self.client,
+            dataset.BOARD_ID,
+            detail_fields(dataset.FIELDS),
+            cloud=True
+        )
+
+    def get(self, path):
+        return self.client.get_json(
+            path,
+            "test"
+        )
+
+    def test_a_bearer_token_is_refused(self):
+        status, _, _ = self.upstream.get(
+            f"{self.jira.base_url}/rest/api/2/myself",
+            {"Authorization": "Bearer demo"},
+            "test"
+        )
+        self.assertEqual(status, 401)
+
+    def test_the_old_search_is_gone(self):
+        with self.assertRaises(JiraError):
+            self.get("rest/api/2/search?jql=key%20in%20(FOL-101)")
+
+    def test_full_sync_pages_by_token_and_names_people_by_account_id(self):
+        self.assertEqual(self.mirror.sync_board(), len(dataset.ISSUES))
+        entry = self.mirror.read("FOL-101")
+        self.assertTrue(entry["data"]["fields"]["reporter"]["name"].startswith(cloud_dialect.ACCOUNT_PREFIX))
+        activity = self.mirror.activity(int(time.time() * 1000) - 7 * DAY_MS)
+        authors = {change["author"]["name"] for issue in activity for change in issue["changes"]}
+        self.assertTrue(authors)
+        self.assertTrue(all(author.startswith(cloud_dialect.ACCOUNT_PREFIX) for author in authors))
+
+    def test_board_repeats_its_entities_on_each_issue(self):
+        board = self.get(f"rest/greenhopper/1.0/xboard/work/allData.json?rapidViewId={dataset.BOARD_ID}")
+        self.assertNotIn("entityData", board)
+        issues = board["issuesData"]["issues"]
+        assigned = next(issue for issue in issues if issue.get("assigneeAccountId"))
+        self.assertNotEqual(assigned["assignee"], assigned["assigneeAccountId"])
+        self.assertTrue(all(issue["status"]["statusCategory"] for issue in issues))
+        self.assertTrue(any(issue.get("epicField", {}).get("summary") for issue in issues))
+        self.assertFalse(any("epicId" in issue for issue in issues))
+
+    def test_backlog_gives_epics_and_none_for_dates_not_set(self):
+        page = self.get(f"rest/greenhopper/1.0/xboard/plan/backlog/data.json?rapidViewId={dataset.BOARD_ID}")
+        self.assertTrue(page["epicData"]["epics"])
+        self.assertIn("None", [sprint["startDate"] for sprint in page["sprints"]])
+
+    def test_people_and_quick_filters_by_account_id(self):
+        me = self.get("rest/api/2/myself")
+        self.assertNotIn("name", me)
+        self.assertEqual(me["accountId"], cloud_dialect.account_id(dataset.ME))
+        found = self.get("rest/api/2/user/assignable/search?issueKey=FOL-101&query=okaf")
+        self.assertEqual([user["accountId"] for user in found], [cloud_dialect.account_id("grace")])
+        filters = self.get(f"rest/greenhopper/1.0/rapidviewconfig/editmodel.json?rapidViewId={dataset.BOARD_ID}")
+        queries = [f["query"] for f in filters["quickFilterConfig"]["quickFilters"]]
+        self.assertIn(f"assignee = {cloud_dialect.account_id('bruno')}", queries)
+        self.assertIn("assignee = currentUser()", queries)
+
+    def test_agile_epic_has_its_title_as_summary(self):
+        sprint, _ = dataset.FUTURE_SPRINTS[0]
+        page = self.get(f"rest/agile/1.0/board/{dataset.BOARD_ID}/sprint/{sprint}/issue?fields=epic&maxResults=50")
+        epic = next(issue["fields"]["epic"] for issue in page["issues"] if issue["fields"]["epic"])
+        self.assertEqual(epic["name"], "")
+        self.assertTrue(epic["summary"])
+
+    def test_assignee_written_by_account_id(self):
+        def assign(payload):
+            status, body, _ = self.upstream.request(
+                "PUT",
+                f"{self.jira.base_url}/rest/api/2/issue/FOL-101/assignee",
+                {"Authorization": self.client.authorization, "Content-Type": "application/json"},
+                "test",
+                json.dumps(payload).encode()
+            )
+            return status
+        self.assertEqual(assign({"accountId": "557058:nobody"}), 400)
+        self.assertEqual(assign({"accountId": cloud_dialect.account_id("emma")}), 204)
+        assignee = self.get("rest/api/2/issue/FOL-101?fields=assignee")["fields"]["assignee"]
+        self.assertEqual(assignee["accountId"], cloud_dialect.account_id("emma"))
+        self.assertEqual(assign({"accountId": None}), 204)
+        self.assertIsNone(self.get("rest/api/2/issue/FOL-101?fields=assignee")["fields"]["assignee"])

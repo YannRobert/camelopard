@@ -3,6 +3,7 @@
     python3 demo/run.py                       # opens the demo board in the browser
     python3 demo/run.py --scenario <name>     # another board, from demo/scenarios
     python3 demo/run.py --jira-only           # only the fake Jira, for a Camelopard started by hand
+    python3 demo/run.py --cloud               # the fake Jira answers as Jira Cloud
 
 The board, its team and its history are invented (the scenario's dataset.py) and placed relative to the moment the demo
 starts. Colleagues keep changing issues while it runs (--activity), so that the live refresh, the
@@ -11,6 +12,7 @@ afresh, and the local copy of issues goes to a temporary directory, away from a 
 """
 import argparse
 import importlib
+import json
 import os
 import shutil
 import signal
@@ -20,6 +22,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from fakejira import cloud as cloud_dialect
 from fakejira import server as fakejira
 
 DEMO_DIR = Path(__file__).resolve().parent
@@ -33,6 +36,7 @@ DEFAULT_JIRA_PORT = 8768
 DEFAULT_ACTIVITY_S = 90
 # The fake Jira accepts any token; Camelopard only refuses to start without one.
 DEMO_TOKEN = "demo"
+DEMO_EMAIL = "demo@example.org"
 
 
 def main():
@@ -47,6 +51,7 @@ def main():
     parser.add_argument("--jira-port", type=int, default=DEFAULT_JIRA_PORT, help="fake Jira's port (default: %(default)s)")
     parser.add_argument("--activity", type=int, default=DEFAULT_ACTIVITY_S, help="average seconds between two changes by colleagues, 0 for none (default: %(default)s)")
     parser.add_argument("--jira-only", action="store_true", help="only start the fake Jira")
+    parser.add_argument("--cloud", action="store_true", help="the fake Jira answers as Jira Cloud")
     parser.add_argument("--no-open", action="store_true", help="do not open the browser")
     parser.add_argument("--quiet", action="store_true", help="do not log every request")
     args = parser.parse_args()
@@ -56,23 +61,36 @@ def main():
             args.jira_port,
             load(args.scenario),
             args.activity,
-            args.quiet
+            args.quiet,
+            args.cloud
         )
     except OSError as error:
         sys.exit(f"Port {args.jira_port} unavailable for the fake Jira ({error.strerror}): try --jira-port.")
     print(f"Demo Jira: {jira.base_url}", flush=True)
-    if args.jira_only:
-        config_file = SCENARIOS_DIR / args.scenario / "config.json"
-        print(f"Camelopard: JIRA_PAT={DEMO_TOKEN} python3 -m camelopard --config {config_file} --jira-host {jira.base_url}")
-        wait_forever()
-        return
     mirror_dir = tempfile.mkdtemp(prefix="camelopard-demo-")
-    camelopard = start_camelopard(
+    config_file = config_of(
         args.scenario,
+        mirror_dir,
+        args.cloud
+    )
+    if args.jira_only:
+        secrets = " ".join(f"{name}={value}" for name, value in credentials(args.cloud).items())
+        print(f"Camelopard: {secrets} python3 -m camelopard --config {config_file} --jira-host {jira.base_url}")
+        try:
+            wait_forever()
+        finally:
+            shutil.rmtree(
+                mirror_dir,
+                ignore_errors=True
+            )
+        return
+    camelopard = start_camelopard(
+        config_file,
         jira.base_url,
         args.port,
         mirror_dir,
-        ([] if args.no_open else ["--open"]) + (["--quiet"] if args.quiet else [])
+        ([] if args.no_open else ["--open"]) + (["--quiet"] if args.quiet else []),
+        args.cloud
     )
     # Stopped by kill rather than Ctrl+C: Camelopard would otherwise outlive the fake Jira it reads.
     signal.signal(
@@ -94,25 +112,52 @@ def main():
         )
 
 
-def start_camelopard(
+def config_of(
         scenario,
+        directory,
+        cloud=False
+):
+    """The scenario's configuration file; for Cloud, a copy in `directory` that says so, the fake Jira's
+    address not being Atlassian's."""
+    config_file = SCENARIOS_DIR / scenario / "config.json"
+    if not cloud:
+        return config_file
+    config = json.loads(config_file.read_text(encoding="utf-8"))
+    # Cloud names the automation accounts by account id too.
+    config["automation"] = [cloud_dialect.account_id(login) for login in config.get("automation", [])]
+    cloud_file = Path(directory) / "config-cloud.json"
+    cloud_file.write_text(
+        json.dumps({**config, "cloud": True}),
+        encoding="utf-8"
+    )
+    return cloud_file
+
+
+def credentials(cloud=False):
+    """The environment Camelopard needs to start: what the fake Jira takes is never checked."""
+    return {"JIRA_EMAIL": DEMO_EMAIL, "JIRA_API_TOKEN": DEMO_TOKEN} if cloud else {"JIRA_PAT": DEMO_TOKEN}
+
+
+def start_camelopard(
+        config_file,
         jira_url,
         port,
         mirror_dir,
-        options=()
+        options=(),
+        cloud=False
 ):
     """Camelopard as a process of its own, on a scenario's configuration and pointed at its fake Jira."""
     return subprocess.Popen(
         [
             sys.executable, "-m", "camelopard",
-            "--config", str(SCENARIOS_DIR / scenario / "config.json"),
+            "--config", str(config_file),
             "--jira-host", jira_url,
             "--port", str(port),
             "--mirror-dir", mirror_dir,
             *options,
         ],
         cwd=str(SRC_DIR),
-        env={**os.environ, "JIRA_PAT": DEMO_TOKEN}
+        env={**os.environ, **credentials(cloud)}
     )
 
 

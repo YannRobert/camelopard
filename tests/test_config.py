@@ -115,3 +115,19 @@ class LoadConfigTest(unittest.TestCase):
                         self.path,
                         required=True
                     )
+
+    def test_cloud_is_true_or_false(self):
+        self.write('{"cloud": true}')
+        self.assertEqual(
+            load_config(
+                self.path,
+                required=True
+            ),
+            {"cloud": True}
+        )
+        self.write('{"cloud": "yes"}')
+        with self.assertRaises(ConfigError):
+            load_config(
+                self.path,
+                required=True
+            )
