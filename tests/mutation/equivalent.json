@@ -21,6 +21,13 @@
     "why": "Differs only on Windows, where this job does not run: there test_port_taken catches it (the windows-latest tests job)."
   },
   {
+    "module": "config",
+    "operator": "core/ReplaceFalseWithTrue",
+    "line": "if not isinstance(config.get(\"cloud\", False), bool):",
+    "mutant": "if not isinstance(config.get(\"cloud\", True), bool):",
+    "why": "The default only stands for a missing key, and True is a bool as much as False: either passes the check."
+  },
+  {
     "module": "paths",
     "operator": "core/ReplaceComparisonOperator_Eq_GtE",
     "line": "if sys.platform == \"win32\":",
