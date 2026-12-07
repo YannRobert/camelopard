@@ -74,6 +74,38 @@ class JiraClientTest(unittest.TestCase):
             )]
         )
 
+    def test_cloud_sends_the_email_and_api_token_as_basic(self):
+        upstream = RecordingUpstream(
+            200,
+            b"{}",
+            {}
+        )
+        client = JiraClient(
+            "https://example.atlassian.net",
+            "secret",
+            upstream,
+            "someone@example.com"
+        )
+        client.get_json(
+            "rest/api/2/myself",
+            "page"
+        )
+        # base64 of "someone@example.com:secret", written out: what Jira Cloud decodes.
+        self.assertEqual(
+            upstream.calls[0][1]["Authorization"],
+            "Basic c29tZW9uZUBleGFtcGxlLmNvbTpzZWNyZXQ="
+        )
+        self.assertIs(client.cloud, True)
+
+    def test_server_is_no_cloud(self):
+        self.assertIs(
+            self.client(
+                200,
+                b"{}"
+            ).cloud,
+            False
+        )
+
     def test_decompresses_a_gzip_body(self):
         result = self.client(
             200,

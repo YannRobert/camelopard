@@ -856,6 +856,8 @@ class CloudJira(FakeJira):
     """Jira Cloud's search: rest/api/2/search is gone, rest/api/2/search/jql pages with a token."""
 
     PAGE = 2
+    # Pages to answer, in order, instead of paging through the issues.
+    pages = None
 
     def get_json(
             self,
@@ -866,6 +868,9 @@ class CloudJira(FakeJira):
             raise AssertionError("Cloud has no rest/api/2/search")
         if path.startswith("rest/api/2/search/jql?"):
             self.paths.append(path)
+            if self.pages is not None:
+                # A page given by the test; asking for one more fails it.
+                return self.pages.pop(0)
             token = parse_qs(urlsplit(path).query).get("nextPageToken", ["0"])[0]
             start = int(token)
             end = start + self.PAGE
@@ -908,6 +913,26 @@ class CloudMirrorTest(unittest.TestCase):
         self.assertNotIn("nextPageToken", searches[0])
         self.assertIn("nextPageToken=2", searches[1])
         self.assertIn("nextPageToken=4", searches[2])
+        self.assertIn(f"&fields={BASE_DETAIL_FIELDS}&", searches[0])
+
+    def test_search_stops_at_the_last_page_whatever_else_it_says(self):
+        issue = self.jira.issues[0]
+        for page in (
+            # No isLast: taken as the last page, a token or not, rather than asking for pages forever.
+            {"issues": [issue], "nextPageToken": "t"},
+            # Nothing found: there is nothing after, whatever isLast says.
+            {"issues": [], "isLast": False, "nextPageToken": "t"},
+            # The last page, though it carries a token.
+            {"issues": [issue], "isLast": True, "nextPageToken": "t"},
+        ):
+            with self.subTest(page=page):
+                self.jira.pages = [page]
+                self.jira.paths.clear()
+                self.mirror.sync_board()
+                self.assertEqual(
+                    len([path for path in self.jira.paths if path.startswith("rest/api/2/search/jql?")]),
+                    1
+                )
 
     def test_people_are_named_by_their_account_id(self):
         self.mirror.sync_board()
