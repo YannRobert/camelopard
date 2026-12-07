@@ -410,7 +410,7 @@ def run_background_sync(
             except JiraError as error:
                 print(f"[mirror] sync failed: {error}", flush=True)
                 # A pass before the time Jira asks for would be refused too, and counted against its limit.
-                pause_s = max(pause_s, min(error.retry_after_s or 0, MAX_RETRY_AFTER_S))
+                pause_s = max(pause_s, min(error.retry_after_s or pause_s, MAX_RETRY_AFTER_S))
             except (OSError, http.client.HTTPException, ValueError, KeyError) as error:
                 print(f"[mirror] sync failed: {error}", flush=True)
         time.sleep(pause_s)
