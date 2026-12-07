@@ -20,6 +20,12 @@ from camelopard.mirror import IssueMirror, detail_fields, issue_changes, run_bac
 from tests.fakes import FakeJira
 
 
+class Count(int):
+    """A number as read from Jira's answer: equal to the one the loop counted, never the same object. Python
+    keeps a single copy of its small numbers, and how far that goes changes between versions: a test relying
+    on it would pass on one and fail on the next."""
+
+
 class PagedJira(FakeJira):
     """Answers each search a page at a time, as Jira does: from startAt, at most maxResults issues."""
 
@@ -36,6 +42,7 @@ class PagedJira(FakeJira):
             query = parse_qs(urlsplit(path).query)
             start = int(query["startAt"][0])
             answer["issues"] = answer["issues"][start:start + int(query["maxResults"][0])]
+            answer["total"] = Count(answer["total"])
         return answer
 
 
