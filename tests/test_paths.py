@@ -18,7 +18,9 @@ class PathsTest(unittest.TestCase):
         # "/xdg/config" (no drive) as absolute, which Linux does.
         return mock.patch.multiple(
             "camelopard.paths",
-            sys=mock.Mock(platform=platform),
+            # A copy built at run time, as sys.platform is: a literal would be the very object of the code's
+            # own "win32" or "darwin", and hide a comparison by identity.
+            sys=mock.Mock(platform="".join(list(platform))),
             os=mock.Mock(environ=environ, path=ntpath if platform == "win32" else posixpath)
         )
 
@@ -38,6 +40,18 @@ class PathsTest(unittest.TestCase):
             self.assertEqual(
                 paths.cache_dir(),
                 Path.home() / ".cache" / "camelopard"
+            )
+
+    def test_other_unix_follows_xdg(self):
+        # Cygwin sorts before "darwin" and must not be taken for macOS.
+        with self.on("cygwin", {"XDG_CONFIG_HOME": "/xdg/config", "XDG_CACHE_HOME": "/xdg/cache"}):
+            self.assertEqual(
+                paths.default_config_file(),
+                Path("/xdg/config/camelopard/config.json")
+            )
+            self.assertEqual(
+                paths.cache_dir(),
+                Path("/xdg/cache/camelopard")
             )
 
     def test_macos(self):

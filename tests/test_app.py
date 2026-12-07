@@ -3,10 +3,12 @@ in-process: the server is stopped by a KeyboardInterrupt from serve_forever, the
 and no browser opens."""
 import io
 import json
+import os
 import socket
 import sys
 import tempfile
 import unittest
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
 
@@ -330,6 +332,37 @@ class MainTest(unittest.TestCase):
         self.assertIn("): Camelopard is probably already running.", output)
         self.browser.assert_not_called()
         self.thread.assert_not_called()
+
+    def recently_stopped_port(self):
+        # A server that closed a connection first leaves it in TIME_WAIT on its port for a minute or so: without
+        # SO_REUSEADDR on both the old and the new socket, the port cannot be listened on again until then.
+        previous = app.CamelopardServer(
+            ("127.0.0.1", 0),
+            BaseHTTPRequestHandler
+        )
+        port = previous.server_address[1]
+        client = socket.create_connection(("127.0.0.1", port))
+        accepted, _ = previous.socket.accept()
+        accepted.close()
+        client.close()
+        previous.server_close()
+        return port
+
+    @unittest.skipIf(os.name == "nt", "Windows keeps SO_REUSEADDR off, so that a taken port is refused: test_port_taken")
+    def test_restart_listens_again_at_once_on_the_port_just_released(self):
+        port = self.recently_stopped_port()
+        self.run_main(
+            "--jira-host",
+            "https://jira.example.com",
+            "--board",
+            "3",
+            "--port",
+            str(port)
+        )
+        self.assertEqual(
+            [server.server_address[1] for server in self.servers],
+            [port]
+        )
 
     def test_port_taken_with_open_shows_the_running_board(self):
         port = self.taken_port()

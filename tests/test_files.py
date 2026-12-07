@@ -113,3 +113,24 @@ class WriteJsonTest(unittest.TestCase):
             self.leftovers(),
             ["issues.json"]
         )
+
+    def test_gives_up_with_windows_refusal_when_the_temporary_file_is_gone(self):
+        # The local copy is a cache the system or the user may clear at any time, the temporary file with it:
+        # the caller still learns that Windows refused the replace, not that a file it never named is missing.
+        def cleared_then_locked(
+                source,
+                destination
+        ):
+            Path(source).unlink(missing_ok=True)
+            raise PermissionError("locked")
+
+        with self.patched_replace(cleared_then_locked):
+            with self.assertRaises(PermissionError):
+                write_json(
+                    self.path,
+                    ["new"]
+                )
+        self.assertEqual(
+            self.path.read_text(encoding="utf-8"),
+            '"old"'
+        )

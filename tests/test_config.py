@@ -1,8 +1,10 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from camelopard.config import ConfigError, load_config
+from camelopard.constants import MAX_AUTOMATION_ACCOUNTS, MAX_RECENT_MINUTES, MAX_VIEWS
 
 
 class LoadConfigTest(unittest.TestCase):
@@ -58,6 +60,25 @@ class LoadConfigTest(unittest.TestCase):
             ["Dev", "QA"]
         )
 
+    def test_limits_are_accepted(self):
+        valid = {
+            "first board": {"boardId": 1},
+            "recentMinutes of 0, no highlight": {"recentMinutes": 0},
+            "recentMinutes of a week": {"recentMinutes": MAX_RECENT_MINUTES},
+            "most automation accounts": {"automation": ["bot%d" % i for i in range(MAX_AUTOMATION_ACCOUNTS)]},
+            "most views": {"views": [{"label": "V", "from": "C%d" % i} for i in range(MAX_VIEWS)]},
+        }
+        for case, content in valid.items():
+            with self.subTest(case):
+                self.write(json.dumps(content))
+                self.assertEqual(
+                    load_config(
+                        self.path,
+                        required=True
+                    ),
+                    content
+                )
+
     def test_rejections(self):
         invalid = {
             "broken JSON": "{",
@@ -67,6 +88,8 @@ class LoadConfigTest(unittest.TestCase):
             "host without scheme": '{"jiraHost": "jira.example.com"}',
             "non-integer board": '{"boardId": "42"}',
             "boolean board": '{"boardId": true}',
+            "board 0": '{"boardId": 0}',
+            "negative board": '{"boardId": -3}',
             "unknown role": '{"fields": {"author": "customfield_1"}}',
             # The field name ends up in the URL of Jira requests.
             "field injecting a parameter": '{"fields": {"developer": "customfield_1&expand=x"}}',

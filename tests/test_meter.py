@@ -64,6 +64,24 @@ class RequestMeterTest(unittest.TestCase):
         self.assertEqual(snapshot["windows"]["15m"]["total"], 0)
         self.assertEqual(snapshot["sinceStart"], 1)
 
+    def test_keeps_no_request_older_than_its_longest_window(self):
+        # The server runs for days and records every request: what no window shows any more must not stay
+        # in memory. The windows' totals cannot tell, since each filters its own requests.
+        meter = RequestMeter()
+        for seconds in (0, 60, 17 * 60):
+            with at(seconds):
+                meter.record("sync")
+        self.assertEqual(
+            [at_s - CLOCK for at_s, _ in meter._recent],
+            [17 * 60]
+        )
+        with at(33 * 60):
+            meter.snapshot()
+        self.assertEqual(
+            list(meter._recent),
+            []
+        )
+
     def test_nothing_sent_yet_counts_zero(self):
         with mock.patch(
                 "camelopard.meter.time.time",

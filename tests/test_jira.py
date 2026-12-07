@@ -1,8 +1,16 @@
 import gzip
+import http.client
+import io
 import json
 import unittest
 
 from camelopard.jira import JiraClient, JiraError
+
+
+def response_headers(raw):
+    # Parsed from the bytes of a response, as http.client does: a literal "gzip" in the test would be the very
+    # object of the code's own literal, and hide a comparison by identity.
+    return http.client.parse_headers(io.BytesIO(raw))
 
 
 class RecordingUpstream:
@@ -70,7 +78,7 @@ class JiraClientTest(unittest.TestCase):
         result = self.client(
             200,
             gzip.compress(json.dumps({"issues": []}).encode()),
-            {"Content-Encoding": "gzip"}
+            response_headers(b"Content-Encoding: gzip\r\n\r\n")
         ).get_json(
             "rest/agile/1.0/board/1/issue",
             "sync"
@@ -95,3 +103,21 @@ class JiraClientTest(unittest.TestCase):
             str(raised.exception),
             "Jira 404 on rest/api/2/search"
         )
+
+    def test_any_status_but_200_is_an_error(self):
+        # 103 Early Hints included: http.client only skips a 100 Continue, and hands any other 1xx over as the
+        # answer, without the body that follows.
+        for status in (103, 204, 302, 500):
+            with self.subTest(status):
+                with self.assertRaises(JiraError) as raised:
+                    self.client(
+                        status,
+                        b"{}"
+                    ).get_json(
+                        "rest/api/2/issue/ABC-1",
+                        "sync"
+                    )
+                self.assertEqual(
+                    str(raised.exception),
+                    f"Jira {status} on rest/api/2/issue/ABC-1"
+                )

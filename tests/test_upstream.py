@@ -254,18 +254,20 @@ class UpstreamPoolTest(unittest.TestCase):
         )
 
     def test_an_idle_connection_past_its_delay_is_replaced(self):
-        self.get("/one")
-        now = upstream.time.monotonic()
-        with mock.patch.object(
-                upstream.time,
-                "monotonic",
-                return_value=now + UPSTREAM_IDLE_S
-        ):
-            self.get("/two")
-        ports = self.client_ports()
-        self.assertNotEqual(
-            ports[0],
-            ports[1]
+        # On a clock still close to its origin: monotonic() starts from an undefined point, which can be the
+        # machine's boot a few seconds earlier. Replaced exactly at the delay, and long after it.
+        clock = 10
+        for idle in (0, UPSTREAM_IDLE_S, 10 * UPSTREAM_IDLE_S):
+            clock += idle
+            with mock.patch.object(
+                    upstream.time,
+                    "monotonic",
+                    return_value=clock
+            ):
+                self.get("/")
+        self.assertEqual(
+            len(set(self.client_ports())),
+            3
         )
         self.assertEqual(
             len(self.pool._idle[urlsplit(self.base).netloc]),
