@@ -28,7 +28,7 @@ class Workflows:
             status,
             transitions
     ):
-        """Adds the transitions seen out of a status ({"id", "name"}, as in an issue). They are only ever added: one issue may lack some
+        """Adds the transitions seen out of a status, as an issue lists them. They are only ever added: one issue may lack some
         another has (a condition on the assignee, for instance), and a path is checked step by step against
         what Jira offers anyway."""
         with self._lock:
@@ -37,10 +37,9 @@ class Workflows:
             if status.get("name"):
                 self._names[str(status["id"])] = status["name"]
             for transition in transitions:
-                # A transition Jira offers names the edge better than a status change seen in the history.
-                edges.setdefault(str(transition["to"]["id"]), transition["name"])
-                if "id" in transition:
-                    edges[str(transition["to"]["id"])] = transition["name"]
+                # Only the target counts: a path is a list of statuses, the transition to take at each step is
+                # read from what Jira offers then.
+                edges.setdefault(str(transition["to"]["id"]))
                 # Statuses a path goes through are not all on the board: their name comes from here.
                 if transition["to"].get("name"):
                     self._names[str(transition["to"]["id"])] = transition["to"]["name"]
@@ -62,7 +61,7 @@ class Workflows:
             for item in history.get("items", []):
                 if item.get("field") == "status" and item.get("from") and item.get("to") and item["from"] != item["to"]:
                     moves.setdefault((item["from"], item.get("fromString")), []).append(
-                        {"name": item.get("toString") or item["to"], "to": {"id": item["to"], "name": item.get("toString")}}
+                        {"to": {"id": item["to"], "name": item.get("toString")}}
                     )
         for (status, name), transitions in moves.items():
             self.learn(
