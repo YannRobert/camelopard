@@ -2,6 +2,7 @@
 import gzip
 import http.client
 import json
+import socket
 import tempfile
 import threading
 import time
@@ -13,8 +14,10 @@ from camelopard.constants import (
     BASE_DETAIL_FIELDS,
     DEFAULT_RECENT_MINUTES,
     IMAGE_MAX_AGE_S,
+    ISSUE_FRESH_S,
     MAX_ACTIVITY_DAYS,
     MAX_TRANSITION_STEPS,
+    MAX_WRITE_BODY_BYTES,
 )
 from camelopard.handler import make_handler, relay_allowed
 from camelopard.jira import JiraError
@@ -203,6 +206,54 @@ class HandlerTest(unittest.TestCase):
         )
         self.assertEqual(status, 403)
 
+    def exchange(self, request):
+        """Everything the server sends back on one connection, until it closes it."""
+        with socket.create_connection(
+                ("127.0.0.1", self.port),
+                timeout=5
+        ) as connection:
+            connection.sendall(request)
+            received = b""
+            while chunk := connection.recv(65536):
+                received += chunk
+        return received
+
+    def test_foreign_host_refused_once_and_cut_off(self):
+        # A refusal ends the exchange: nothing of the request is carried out after it, and the connection is
+        # not kept for another request from the same page.
+        received = self.exchange(b"GET /jira/rest/api/2/myself HTTP/1.1\r\nHost: attacker.example\r\n\r\n")
+        self.assertTrue(received.startswith(b"HTTP/1.1 403 "))
+        self.assertEqual(received.count(b"HTTP/1.1 "), 1)
+        self.assertTrue(received.endswith(b'{"message": "host refused"}'))
+        self.assertEqual(self.upstream.requests, [])
+
+    def test_other_origin_refused_once_and_cut_off(self):
+        body = json.dumps({"issue": "ABC-1", "before": "ABC-2"}).encode()
+        received = self.exchange(
+            f"PUT /rank HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\nOrigin: https://attacker.example\r\n"
+            f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body
+        )
+        self.assertTrue(received.startswith(b"HTTP/1.1 403 "))
+        self.assertEqual(received.count(b"HTTP/1.1 "), 1)
+        self.assertTrue(received.endswith(b'{"message": "origin refused"}'))
+        self.assertEqual(self.upstream.requests, [])
+
+    def test_write_refuses_a_missing_or_neighbouring_origin(self):
+        # The page's own origin only: neither none at all nor the same host on another port.
+        for origin in (None, "http://127.0.0.1", f"http://127.0.0.1:{self.port - 1}"):
+            with self.subTest(origin=origin):
+                headers = {"Content-Type": "application/json"}
+                if origin:
+                    headers["Origin"] = origin
+                status, body = self.call(
+                    "PUT",
+                    "/rank",
+                    json.dumps({"issue": "ABC-1", "before": "ABC-2"}).encode(),
+                    headers
+                )
+                self.assertEqual((status, json.loads(body)), (403, {"message": "origin refused"}))
+        self.assertEqual(self.upstream.requests, [])
+
     def test_relay_restricted_to_allow_list(self):
         for path in (
             "/jira/rest/api/2/issue/ABC-1",
@@ -211,6 +262,10 @@ class HandlerTest(unittest.TestCase):
             "/jira/rest/agile/1.0/board/.%2e/.%2e/api/2/search",
             "/jira/rest/agile/1.0/board/%252e%252e/%252e%252e/api/2/search",
             "/jira/rest/agile/1.0/board/%25252e%25252e/api/2/search",
+            # Decoded into a character sorting before "%", then into "..".
+            "/jira/rest/agile/1.0/board/%20%252e%252e/api/2/search",
+            # Still encoded after the last round: what it hides is never looked at.
+            "/jira/rest/agile/1.0/board/%2525252e%2525252e/api/2/search",
         ):
             with self.subTest(path):
                 status, _ = self.call("GET", path)
@@ -256,6 +311,30 @@ class HandlerTest(unittest.TestCase):
             response.getheader("Cache-Control"),
             f"private, max-age={IMAGE_MAX_AGE_S}, immutable"
         )
+
+    def test_only_found_images_kept_by_the_browser(self):
+        cases = (
+            # Data changes from one read to the next; a missing image may be added later.
+            ("rest/api/2/myself", (200, b"{}", {"Content-Type": "application/json"})),
+            ("secure/attachment/10/missing.png", (404, b"png", {"Content-Type": "image/png"})),
+        )
+        for path, response in cases:
+            with self.subTest(path):
+                self.upstream.response = response
+                status, headers, _ = self.get_with_headers(f"/jira/{path}")
+                self.assertEqual(status, response[0])
+                self.assertEqual(headers["Content-Type"], response[2]["Content-Type"])
+                self.assertEqual(headers["Cache-Control"], "no-store")
+
+    def test_relayed_images_counted_apart_from_data(self):
+        with mock.patch.object(
+            self.upstream,
+            "get",
+            wraps=self.upstream.get
+        ) as get:
+            self.call("GET", "/jira/secure/useravatar?ownerId=alice&avatarId=10")
+            self.call("GET", "/jira/rest/api/2/myself")
+        self.assertEqual([call.args[2] for call in get.call_args_list], ["images", "page"])
 
     def test_allowed_relay_adds_pat_server_side(self):
         status, _ = self.call("GET", "/jira/rest/api/2/myself")
@@ -552,6 +631,36 @@ class HandlerTest(unittest.TestCase):
         self.assertIn("left in S2", json.loads(body)["message"])
         self.assertEqual(workflow.status, "2")
 
+    def test_transition_stopped_halfway_says_the_last_status_reached(self):
+        workflow = self.workflow()
+        workflow.refused.add("34")
+        status, body = self.move({"issue": "ABC-1", "status": "4"})
+        self.assertEqual(status, 409)
+        self.assertEqual(
+            json.loads(body)["message"],
+            "to S4 refused: Resolution is required (left in S3, it could not go back to S1: no known path from S3)"
+        )
+        self.assertEqual(workflow.status, "3")
+
+    def test_transition_takes_the_one_leading_to_the_next_status_whatever_jira_lists_first(self):
+        # Ids of several characters, as Jira's are: each read gives a string of its own, never the
+        # one the page sent.
+        workflow = FakeWorkflow(
+            {"10001": {"10002": "11"}, "10002": {"10001": "21", "10003": "23"}, "10003": {}},
+            "10001"
+        )
+        self.upstream.responder = workflow
+        self.mirror.workflows.learn(
+            "ABC/10",
+            {"id": "10002"},
+            [{"to": {"id": to, "name": f"S{to}"}} for to in workflow.edges["10002"]]
+        )
+        status, body = self.move({"issue": "ABC-1", "status": "".join(("1000", "3"))})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["through"], ["S10002", "S10003"])
+        self.assertEqual(self.posted(), ["11", "23"])
+        self.assertEqual(workflow.status, "10003")
+
     def test_transition_without_known_path(self):
         self.workflow()
         status, body = self.move({"issue": "ABC-1", "status": "7"})
@@ -566,7 +675,11 @@ class HandlerTest(unittest.TestCase):
     def test_stats_without_calling_jira(self):
         status, body = self.call("GET", "/stats")
         self.assertEqual(status, 200)
-        self.assertIn("windows", json.loads(body))
+        self.assertEqual(
+            set(json.loads(body)),
+            {"windows", "sinceStart", "startedAt"}
+        )
+        self.assertIn("byOrigin", json.loads(body)["windows"]["1m"])
         self.assertEqual(self.upstream.requests, [])
 
     def test_issue_checked_by_the_last_pass_without_calling_jira(self):
@@ -587,16 +700,40 @@ class HandlerTest(unittest.TestCase):
     def test_the_last_pass_vouches_for_a_copy_until_the_next_one_is_due(self):
         jira = self.mirror._jira
         jira.issues[0]["changelog"] = {"histories": []}
-        with mock.patch("camelopard.mirror.time.time", return_value=time.time() - 600):
+        # Whole seconds: the age of the copy then falls exactly on the limit.
+        now = int(time.time())
+        with mock.patch("camelopard.mirror.time.time", return_value=now - 600):
             self.mirror.sync_board()
-        self.mirror.sync_board()
+        with mock.patch("camelopard.mirror.time.time", return_value=now):
+            self.mirror.sync_board()
         checked = self.mirror.checked_at("ABC-1")
         jira.paths.clear()
         with mock.patch("camelopard.handler.time.time", return_value=checked + self.mirror.checked_fresh_s - 1):
             self.call("GET", "/issue/ABC-1?sync=1")
         self.assertEqual(jira.paths, [])
-        with mock.patch("camelopard.handler.time.time", return_value=checked + self.mirror.checked_fresh_s + 1):
-            self.call("GET", "/issue/ABC-1?sync=1")
+        # The second read comes once the copy the first one made is no longer fresh either.
+        for late_s in (0, ISSUE_FRESH_S):
+            with mock.patch("camelopard.handler.time.time", return_value=checked + self.mirror.checked_fresh_s + late_s):
+                self.call("GET", "/issue/ABC-1?sync=1")
+        self.assertEqual(len(jira.paths), 2)
+
+    def test_issue_copied_moments_ago_served_without_calling_jira(self):
+        jira = self.mirror._jira
+        jira.issues[0]["changelog"] = {"histories": []}
+        # Opened from the detail panel, not copied by a pass: no pass vouches for it.
+        now = int(time.time())
+        with mock.patch("camelopard.mirror.time.time", return_value=now):
+            self.mirror.sync_issue("ABC-1")
+        jira.paths.clear()
+        with mock.patch("camelopard.handler.time.time", return_value=now + ISSUE_FRESH_S - 1):
+            status, body = self.call("GET", "/issue/ABC-1?sync=1")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), self.mirror.read("ABC-1"))
+        self.assertEqual(jira.paths, [])
+        with mock.patch("camelopard.handler.time.time", return_value=now + ISSUE_FRESH_S):
+            status, body = self.call("GET", "/issue/ABC-1?sync=1")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["key"], "ABC-1")
         self.assertEqual(len(jira.paths), 1)
 
     def test_labels_from_the_local_copy_without_calling_jira(self):
@@ -640,6 +777,15 @@ class HandlerTest(unittest.TestCase):
                 self.assertEqual(self.call("GET", f"/activity?since={since}")[0], 400)
         self.assertEqual(self.call("GET", "/activity")[0], 400)
 
+    def test_activity_reads_the_first_since_given(self):
+        with mock.patch.object(
+            self.mirror,
+            "activity",
+            return_value=[]
+        ):
+            status, body = self.call("GET", "/activity?since=0&since=x")
+        self.assertEqual((status, json.loads(body)), (200, {"issues": []}))
+
     def test_activity_from_the_local_copy_within_a_month(self):
         with mock.patch.object(
             self.mirror,
@@ -675,9 +821,11 @@ class HandlerTest(unittest.TestCase):
         self.upstream.responder = refuse
 
     def test_unknown_read_route(self):
-        status, body = self.call("GET", "/nothing")
-        self.assertEqual(status, 404)
-        self.assertEqual(json.loads(body), {"message": "not found"})
+        for path in ("/nothing", "/activities"):
+            with self.subTest(path):
+                status, body = self.call("GET", path)
+                self.assertEqual(status, 404)
+                self.assertEqual(json.loads(body), {"message": "not found"})
         self.assertEqual(self.upstream.requests, [])
 
     def test_mirror_status_from_the_local_copy(self):
@@ -695,7 +843,8 @@ class HandlerTest(unittest.TestCase):
         self.assertEqual(json.loads(body), {"message": "relay failed: connection refused"})
 
     def test_write_refuses_a_missing_or_oversized_body_and_closes_the_connection(self):
-        for length in ("0", "4097"):
+        # None: no Content-Length at all, which says nothing of a body to wait for.
+        for length in (None, "0", "-1", str(MAX_WRITE_BODY_BYTES + 1)):
             with self.subTest(length=length):
                 connection = http.client.HTTPConnection(
                     "127.0.0.1",
@@ -704,15 +853,12 @@ class HandlerTest(unittest.TestCase):
                 )
                 try:
                     # Announced but never sent: the server must answer without waiting for it.
-                    connection.request(
-                        "PUT",
-                        "/rank",
-                        headers={
-                            "Origin": f"http://127.0.0.1:{self.port}",
-                            "Content-Type": "application/json",
-                            "Content-Length": length,
-                        }
-                    )
+                    connection.putrequest("PUT", "/rank")
+                    connection.putheader("Origin", f"http://127.0.0.1:{self.port}")
+                    connection.putheader("Content-Type", "application/json")
+                    if length is not None:
+                        connection.putheader("Content-Length", length)
+                    connection.endheaders()
                     response = connection.getresponse()
                     self.assertEqual(response.status, 400)
                     self.assertEqual(json.loads(response.read()), {"message": "missing or oversized body"})
@@ -734,6 +880,29 @@ class HandlerTest(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertEqual(json.loads(body), {"message": "expected a JSON object"})
         self.assertEqual(self.upstream.requests, [])
+
+    def test_write_reads_a_body_of_one_byte_up_to_the_limit(self):
+        origin = {"Origin": f"http://127.0.0.1:{self.port}", "Content-Type": "application/json"}
+        # One byte is read, then judged as JSON: no object there, but no missing body either.
+        status, body = self.call(
+            "PUT",
+            "/rank",
+            b"1",
+            origin
+        )
+        self.assertEqual((status, json.loads(body)), (400, {"message": "expected a JSON object"}))
+        self.upstream.response = (204, b"", {})
+        payload = {"issue": "ABC-1", "before": "ABC-2", "padding": ""}
+        payload["padding"] = "x" * (MAX_WRITE_BODY_BYTES - len(json.dumps(payload).encode()))
+        request = json.dumps(payload).encode()
+        self.assertEqual(len(request), MAX_WRITE_BODY_BYTES)
+        status, body = self.call(
+            "PUT",
+            "/rank",
+            request,
+            origin
+        )
+        self.assertEqual((status, json.loads(body)), (200, {"ranked": "ABC-1"}))
 
     def test_rank_reports_jira_unreachable(self):
         self.unreachable()
@@ -761,6 +930,47 @@ class HandlerTest(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual(json.loads(answer), {"ranked": "ABC-1"})
 
+    def test_rank_accepted_whatever_the_body_of_a_full_success(self):
+        # Only a 207 carries one answer per issue: the body of any other success, a proxy's page for
+        # instance, is not read.
+        self.upstream.response = (200, b"<html>OK</html>", {"Content-Type": "text/html"})
+        status, answer = self.rank({"issue": "ABC-1", "before": "ABC-2"})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(answer), {"ranked": "ABC-1"})
+
+    def test_writes_report_a_client_error_as_conflict_and_a_server_error_as_bad_gateway(self):
+        writes = (
+            ("/rank", {"issue": "ABC-1", "before": "ABC-2"}),
+            ("/sprint", {"issue": "ABC-1", "sprint": 7}),
+            ("/assignee", {"issue": "ABC-1", "assignee": "alice"}),
+        )
+        for path, payload in writes:
+            for jira_status, expected in ((499, 409), (500, 502), (503, 502)):
+                with self.subTest(path=path, jira_status=jira_status):
+                    self.upstream.response = (jira_status, b"", {})
+                    status, body = self.put(
+                        path,
+                        payload
+                    )
+                    self.assertEqual(status, expected)
+                    self.assertEqual(json.loads(body), {"message": f"Jira {jira_status}"})
+
+    def test_write_accepted_on_any_success_and_refused_from_a_redirection(self):
+        # An unknown status counts as the first of its class (RFC 9110): 299 as 200, 300 is no success.
+        for jira_status, expected, answer in (
+            (299, 200, {"assigned": "ABC-1", "issue": None}),
+            (300, 409, {"message": "Jira 300"}),
+        ):
+            with self.subTest(jira_status=jira_status):
+                self.upstream.response = (jira_status, b"", {})
+                with mock.patch.object(
+                    self.mirror,
+                    "sync_issue",
+                    side_effect=OSError("connection refused")
+                ):
+                    status, body = self.assign({"issue": "ABC-1", "assignee": "alice"})
+                self.assertEqual((status, json.loads(body)), (expected, answer))
+
     def test_rank_reports_a_jira_failure_without_json_as_bad_gateway(self):
         self.upstream.response = (503, b"<html>Service Unavailable</html>", {"Content-Type": "text/html"})
         status, body = self.rank({"issue": "ABC-1", "before": "ABC-2"})
@@ -784,10 +994,12 @@ class HandlerTest(unittest.TestCase):
         sync.assert_not_called()
 
     def test_assignee_reads_a_gzipped_refusal(self):
+        # The header's value is built at run time, as one parsed from a real response: not the very string
+        # written in the server's code.
         self.upstream.response = (
             400,
             gzip.compress(b'{"errorMessages": ["User cannot be assigned"]}'),
-            {"Content-Encoding": "gzip"},
+            {"Content-Encoding": "".join(("gz", "ip"))},
         )
         status, body = self.assign({"issue": "ABC-1", "assignee": "alice"})
         self.assertEqual(status, 409)
