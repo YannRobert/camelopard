@@ -103,5 +103,40 @@
     "line": "return f\"{issue['key'].rsplit('-', 1)[0]}/{issue['fields']['issuetype']['id']}\"",
     "mutant": "return f\"{issue['key'].rsplit('-', 2)[0]}/{issue['fields']['issuetype']['id']}\"",
     "why": "A Jira project key has no hyphen: an issue key has exactly one, and both splits give the same project."
+  },
+  {
+    "module": "mirror",
+    "operator": "core/ReplaceBinaryOperator_Div_FloorDiv",
+    "line": "minutes = int((now - state[\"syncAt\"]) / 60) + SYNC_OVERLAP_MIN",
+    "mutant": "minutes = int((now - state[\"syncAt\"]) // 60) + SYNC_OVERLAP_MIN",
+    "why": "int() and floor division agree on any time elapsed since the last pass, which is never negative."
+  },
+  {
+    "module": "mirror",
+    "operator": "core/ReplaceComparisonOperator_GtE_Eq",
+    "line": "if not page[\"issues\"] or start >= page[\"total\"]:",
+    "mutant": "if not page[\"issues\"] or start == page[\"total\"]:",
+    "why": "Jira counts a page and its total on the same query: start never passes the total, and if the board shrinks between pages the next one comes back empty, which stops the loop either way."
+  },
+  {
+    "module": "mirror",
+    "operator": "core/ReplaceTrueWithFalse",
+    "line": "print(f\"[mirror] {written} issue(s) synced in {time.monotonic() - started:.1f} s\", flush=True)",
+    "mutant": "print(f\"[mirror] {written} issue(s) synced in {time.monotonic() - started:.1f} s\", flush=False)",
+    "why": "Flushing changes only when a buffered pipe sees the line, not what it says."
+  },
+  {
+    "module": "mirror",
+    "operator": "core/ReplaceTrueWithFalse",
+    "line": "print(f\"[mirror] sync failed: {error}\", flush=True)",
+    "mutant": "print(f\"[mirror] sync failed: {error}\", flush=False)",
+    "why": "Flushing changes only when a buffered pipe sees the line, not what it says."
+  },
+  {
+    "module": "mirror",
+    "operator": "core/ReplaceBinaryOperator_Sub_Mod",
+    "line": "full = state.get(\"fields\") != self._signature or now - state[\"fullSyncAt\"] > FULL_SYNC_INTERVAL_S",
+    "mutant": "full = state.get(\"fields\") != self._signature or now % state[\"fullSyncAt\"] > FULL_SYNC_INTERVAL_S",
+    "why": "While less than twice the last full pass's time has gone by, which any clock past 1970 keeps, now % last == now - last: they differ only on a clock set back before the last pass."
   }
 ]
