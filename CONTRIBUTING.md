@@ -44,6 +44,18 @@ python3 -m playwright install chromium
 python3 -m unittest tests.e2e.test_board
 ```
 
+A pull request also has to keep two rules, which CI checks on every pull request and every push to
+`develop` (details in [AGENTS.md](AGENTS.md#checking-a-change)):
+
+- **Every line and branch** of the server, and of the page's pure logic (`logic.mjs`), is run by a test.
+- **Every mutant** of the server is caught: change a `==` into `!=`, a `+ 1` into `- 1`, and some test must
+  fail. `python3 tests/mutation/run.py <module>` lists the changes no test notices.
+
+```bash
+python3 -m coverage run -m unittest && python3 -m coverage report
+python3 tests/mutation/run.py
+```
+
 The website's screenshots are taken on the demo boards, with the same tools, by
 `python3 demo/screenshots.py <directory>`: take them again when a change shows in them
 (`--list` names them, `--only` takes some).

@@ -8,3 +8,6 @@ __pycache__/
 # Instance-specific configuration, if kept here rather than in ~/.config/camelopard:
 # see camelopard.example.json.
 /camelopard.json
+
+# Coverage data of a local run.
+.coverage

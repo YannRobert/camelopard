@@ -1,0 +1,11 @@
+# How much of the server the tests run, the same locally and in CI:
+#   python -m coverage run -m unittest && python -m coverage report
+[run]
+source = src/camelopard
+# Every branch taken both ways, not only every line run: an "if" whose "else" no test reaches is untested.
+branch = True
+
+[report]
+show_missing = True
+skip_covered = True
+fail_under = 100

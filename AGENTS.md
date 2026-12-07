@@ -98,8 +98,22 @@ cd tests/js && node --test --experimental-test-coverage --test-coverage-include=
 Every line, branch and function of `logic.mjs` is run by a test (CI fails otherwise): a function added there
 comes with tests that take each of its paths.
 
-CI also measures how much of the server the tests run (`coverage`, same file) and fails under 80 %: a new
-route or branch comes with the tests that run it.
+CI also fails unless every line and every branch of the server is run by a test (`.coveragerc`): a new route
+or branch comes with the tests that take it. No `# pragma: no cover`: code no test can reach is rewritten or
+removed.
+
+```bash
+python3 -m coverage run -m unittest && python3 -m coverage report
+```
+
+Running is not checking: CI also mutates the server (`tests/mutation/run.py`, cosmic-ray) and fails on any
+change to its code that its tests do not notice. A surviving mutant is killed by a test asserting the
+behaviour it changes; only a mutant nobody could observe goes into `tests/mutation/equivalent.json`, with why.
+Each module is mutated against its own test file (`tests/test_<module>.py`), so that is where its tests go.
+
+```bash
+python3 tests/mutation/run.py handler      # one module; without argument, all of them (several minutes)
+```
 
 Also run the page (`python3 demo/run.py`) and check the board, the detail panel and the `/stats` counter
 by eye: the scenarios cover the main paths, not the look.
