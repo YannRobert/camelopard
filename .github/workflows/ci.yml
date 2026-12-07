@@ -33,7 +33,8 @@ jobs:
       - name: Test
         run: python -m unittest -v
 
-  # The page's pure logic, with Node's built-in runner (tests/js): nothing to install.
+  # The page's pure logic, with Node's built-in runner (tests/js): nothing to install. Every line, branch and
+  # function of logic.mjs must be run by a test: what is pure is cheap to test in full.
   javascript:
     runs-on: ubuntu-latest
     steps:
@@ -44,7 +45,10 @@ jobs:
       # From the folder, the runner finds the *.test.mjs files itself: Node 22 no longer takes a folder.
       - name: Test
         working-directory: tests/js
-        run: node --test
+        run: >-
+          node --test --experimental-test-coverage
+          --test-coverage-include=../../src/camelopard/static/logic.mjs
+          --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100
 
   # Share of the server's lines the tests run: shown on the run's summary, and a floor a change may not
   # lower the total under.

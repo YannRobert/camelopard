@@ -205,11 +205,6 @@ export function diffWords(
   return parts;
 }
 
-// Whether two lines are one line edited (its changed words worth marking) rather than two different lines.
-export function similarLines(parts) {
-  return likeness(parts) >= DIFF_SIMILAR;
-}
-
 // The share of the longer of two lines that they have in common, from 0 to 1.
 export function likeness(parts) {
   const length = type => parts.filter(p => p.type === type || p.type === "same").reduce((sum, p) => sum + p.text.length, 0);
@@ -383,9 +378,13 @@ export function timeline(
   return [
     ...comments.map((entry, index) => ({ kind: "comment", index, at: Date.parse(entry.created) })),
     ...histories.map((entry, index) => ({ kind: "history", index, at: Date.parse(entry.created) })),
-  ].sort((a, b) => b.at - a.at
-    || (a.kind === b.kind ? b.index - a.index : a.kind === "history" ? -1 : 1));
+  ].sort(newestFirst);
 }
+
+// The order of the timeline: newest first; at the same time, the later entry of a list first, and a change
+// before the comment made with it.
+export const newestFirst = (a, b) => b.at - a.at
+  || (a.kind === b.kind ? b.index - a.index : a.kind === "history" ? -1 : 1);
 
 // The latest change of a field in an issue's history, by whom and when: who moved the issue to its status or
 // assigned it is what one scrolls the history for. Jira lists the history oldest first; null when the field

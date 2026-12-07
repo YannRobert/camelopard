@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  DIFF_MAX_PAIRS,
   activityBy,
   compactDuration,
   criterionValues,
@@ -17,6 +18,7 @@ import {
   lastFieldChange,
   latestSprint,
   matchesCriteria,
+  newestFirst,
   normalize,
   pairLines,
   parseSearch,
@@ -209,6 +211,10 @@ describe("diffWords", () => {
       ]
     );
   });
+
+  it("removes every word of a line emptied", () => {
+    assert.deepEqual(diffWords("gone", ""), [{ type: "del", text: "gone" }]);
+  });
 });
 
 describe("diffBlocks", () => {
@@ -240,6 +246,29 @@ describe("diffBlocks", () => {
 
 describe("pairLines", () => {
   const change = (before, after) => diffBlocks(diffLines(before, after)).find(block => block.type === "change");
+
+  it("faces lines in order without comparing them when the block is too large to compare every pair", () => {
+    const side = count => Array.from({ length: count }, (_, i) => `line ${i} of a long rewrite`);
+    const block = { del: side(150).map(text => ({ type: "del", text })), add: side(150).map(text => ({ type: "add", text })) };
+    assert.ok(block.del.length * block.add.length > DIFF_MAX_PAIRS);
+    const rows = pairLines(block);
+    assert.equal(rows.length, 150);
+    assert.ok(rows.every((row, k) => row.del.text === `line ${k} of a long rewrite` && row.add.text === row.del.text));
+    assert.ok(rows.every(row => row.parts === null));
+  });
+
+  it("reads blank lines facing each other as unchanged", () => {
+    assert.deepEqual(pairLines({ del: [{ type: "del", text: "  " }], add: [{ type: "add", text: "" }] }).map(row => row.parts), [[{ type: "same", text: "" }]]);
+  });
+
+  it("leaves the removed lines beyond the added ones alone on their row", () => {
+    const rows = pairLines({
+      del: [{ type: "del", text: "first" }, { type: "del", text: "second" }],
+      add: [{ type: "add", text: "" }],
+    });
+    assert.deepEqual(rows.map(row => [row.del?.text ?? null, row.add?.text ?? null]), [["first", ""], ["second", null]]);
+    assert.ok(rows.every(row => row.parts === null));
+  });
 
   it("sets an edited line next to its former version, with its word diff", () => {
     const rows = pairLines(change(
@@ -309,7 +338,15 @@ describe("lastFieldChange", () => {
     assert.equal(found.at, Date.parse("2026-10-02T09:00:00.000+0200"));
   });
 
+  it("has no author for a change Jira kept without one", () => {
+    assert.deepEqual(
+      lastFieldChange([{ created: "2026-10-01T09:00:00.000+0200", items: [{ field: "status" }] }], "status"),
+      { author: null, at: Date.parse("2026-10-01T09:00:00.000+0200") }
+    );
+  });
+
   it("is null when the field never changed", () => {
+    assert.equal(lastFieldChange([{ created: "2026-10-01T09:00:00.000+0200", author: null }], "status"), null);
     assert.equal(lastFieldChange([change("2026-10-01T09:00:00.000+0200", "labels", "Ann")], "status"), null);
     assert.equal(lastFieldChange([], "status"), null);
   });
@@ -331,6 +368,10 @@ describe("timeline", () => {
       [at("2026-10-01T09:00:00.000+0200")],
       [at("2026-10-01T09:00:00.000+0200")]
     )), ["history0", "comment0"]);
+    assert.deepEqual(order(timeline(
+      [at("2026-10-01T09:00:00.000+0200"), at("2026-10-01T09:00:00.000+0200")],
+      [at("2026-10-01T09:00:00.000+0200"), at("2026-10-01T09:00:00.000+0200")]
+    )), ["history1", "history0", "comment1", "comment0"]);
   });
 
   it("keeps the later of two entries of a list on top when they share a time", () => {
@@ -338,6 +379,13 @@ describe("timeline", () => {
       [at("2026-10-01T09:00:00.000+0200"), at("2026-10-01T09:00:00.000+0200")],
       []
     )), ["comment1", "comment0"]);
+  });
+
+  it("orders a change before its comment whichever is compared first", () => {
+    const comment = { kind: "comment", index: 0, at: 1 };
+    const change = { kind: "history", index: 0, at: 1 };
+    assert.ok(newestFirst(change, comment) < 0);
+    assert.ok(newestFirst(comment, change) > 0);
   });
 
   it("compares times across time zones", () => {

@@ -91,8 +91,12 @@ The pure logic of the page is tested with Node's built-in runner, nothing to ins
 function that needs neither the DOM nor the page's state goes to `logic.mjs`, with its tests.
 
 ```bash
-cd tests/js && node --test
+cd tests/js && node --test --experimental-test-coverage --test-coverage-include=../../src/camelopard/static/logic.mjs \
+  --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100
 ```
+
+Every line, branch and function of `logic.mjs` is run by a test (CI fails otherwise): a function added there
+comes with tests that take each of its paths.
 
 CI also measures how much of the server the tests run (`coverage`, same file) and fails under 80 %: a new
 route or branch comes with the tests that run it.
