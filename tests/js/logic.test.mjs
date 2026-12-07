@@ -509,6 +509,7 @@ describe("loginOf", () => {
   it("is the account id on Cloud, which has no login", () => assert.equal(loginOf({ accountId: "557058:abc", displayName: "J" }), "557058:abc"));
   it("keeps the login when an answer carries both", () => assert.equal(loginOf({ name: "jdoe", accountId: "557058:abc" }), "jdoe"));
   it("is null for nobody", () => assert.equal(loginOf(null), null));
+  it("is null for a user named neither way", () => assert.equal(loginOf({ displayName: "J" }), null));
 });
 
 describe("epicColorKey", () => {
@@ -535,6 +536,14 @@ describe("entitiesOfIssues", () => {
   it("takes the backlog's epics, with their colour", () => {
     const { epics } = entitiesOfIssues([{ ...issue, epicField: { ...issue.epicField, epicColor: undefined } }], [{ id: 10004, key: "ABC-5", summary: "Checkout", epicColor: "ghx-label-2" }]);
     assert.deepEqual(epics, { 10004: { key: "ABC-5", text: "Checkout", color: "ghx-label-2" } });
+  });
+  it("keeps the colour an issue gave when the backlog's epic has none", () => {
+    const { epics } = entitiesOfIssues([issue], [{ id: 10004, key: "ABC-5", summary: "Checkout" }]);
+    assert.deepEqual(epics, { 10004: { key: "ABC-5", text: "Checkout", color: "ghx-label-7" } });
+  });
+  it("names an epic by its text when the issue gives no summary", () => {
+    const { epics } = entitiesOfIssues([{ ...issue, epicField: { issueId: 10004, epicKey: "ABC-5", text: "Checkout" } }]);
+    assert.deepEqual(epics, { 10004: { key: "ABC-5", text: "Checkout", color: undefined } });
   });
 });
 
