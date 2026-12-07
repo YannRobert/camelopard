@@ -345,7 +345,9 @@ It is a cache: it can be deleted, and it rebuilds itself at the next launch.
 
 - The server only listens on `127.0.0.1`; any other `Host` header is rejected (DNS rebinding).
 - The PAT, or on Cloud the e-mail and API token, never leaves the server: the browser never sees it.
-- Only `GET` is relayed, and only to the paths the page reads.
+- Only `GET` is relayed, and only to the paths the page reads. On Cloud, an attachment is answered with a
+  redirection to Atlassian's media host (`api.media.atlassian.com`): the server follows that one, over HTTPS,
+  without the credentials, since the link is signed; it follows no other.
 - The only four writes (`PUT /rank`, `PUT /assignee`, `PUT /transition` and `PUT /sprint`) require the
   same origin and a JSON body; the server builds the Jira request itself from validated values (issue keys,
   a user login or Cloud account id, a status id, whose path is made of the transitions Jira offers, a sprint

@@ -16,6 +16,7 @@ from .constants import (
     CONFIG_PLACEHOLDER,
     DEFAULT_RECENT_MINUTES,
     EPOCH_MS,
+    CLOUD_MEDIA_HOST,
     FORWARDED_RESPONSE_HEADERS,
     IMAGE_MAX_AGE_S,
     IMAGE_PREFIXES,
@@ -523,6 +524,14 @@ def make_handler(
                     },
                     origin
                 )
+                location = upstream_headers.get("Location")
+                if jira.cloud and status == 303 and media_link(location):
+                    # Signed: the credentials stay with Jira, never sent to another host.
+                    status, body, upstream_headers = upstream.get(
+                        location,
+                        {"Accept-Encoding": "gzip"},
+                        origin
+                    )
             except (OSError, http.client.HTTPException) as error:
                 self.send_json(
                     502,
@@ -599,6 +608,12 @@ def make_handler(
                 super().log_message(fmt, *args)
 
     return Handler
+
+
+def media_link(location):
+    """Whether a redirection leads to Jira Cloud's attachments, over HTTPS: the one the relay follows."""
+    target = urlsplit(location or "")
+    return target.scheme == "https" and target.hostname == CLOUD_MEDIA_HOST
 
 
 def relay_allowed(relayed):

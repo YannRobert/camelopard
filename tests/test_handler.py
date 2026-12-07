@@ -829,6 +829,13 @@ class HandlerTest(HandlerCase):
             raise OSError("connection refused")
         self.upstream.responder = refuse
 
+    def test_server_follows_no_redirection(self):
+        # Only Jira Cloud keeps attachments on another host: on Server / Data Center the relay answers as Jira did.
+        self.upstream.response = (303, b"", {"Location": "https://api.media.atlassian.com/file/0000/binary"})
+        status, _ = self.call("GET", "/jira/rest/api/2/attachment/content/10000")
+        self.assertEqual(status, 303)
+        self.assertEqual(len(self.upstream.requests), 1)
+
     def test_unknown_read_route(self):
         for path in ("/nothing", "/activities"):
             with self.subTest(path):
@@ -1146,6 +1153,59 @@ class CloudHandlerTest(HandlerCase):
             with self.subTest(path):
                 self.assertTrue(relay_allowed(path))
         self.assertFalse(relay_allowed("rest/api/2/attachment/10000"))
+
+    MEDIA = "https://api.media.atlassian.com/file/0000/binary?token=signed&client=x"
+    ATTACHMENT = "/jira/rest/api/2/attachment/content/10000"
+
+    def media_behind(
+            self,
+            status,
+            location
+    ):
+        """Jira answers an attachment with a redirection to location, which serves an image."""
+        def respond(
+                method,
+                url,
+                body
+        ):
+            if url.startswith(JIRA):
+                return status, b"", {"Location": location} if location else {}
+            return 200, b"\x89PNG image", {"Content-Type": "image/png"}
+        self.upstream.responder = respond
+
+    def test_attachment_fetched_from_atlassian_media_without_the_credentials(self):
+        self.media_behind(
+            303,
+            self.MEDIA
+        )
+        status, body = self.call("GET", self.ATTACHMENT)
+        self.assertEqual((status, body), (200, b"\x89PNG image"))
+        to_jira, to_media = self.upstream.requests
+        self.assertEqual(to_jira["url"], f"{JIRA}/rest/api/2/attachment/content/10000")
+        # The link is signed: the e-mail and API token stay with Jira.
+        self.assertEqual(
+            (to_media["url"], to_media["headers"]),
+            (self.MEDIA, {"Accept-Encoding": "gzip"})
+        )
+
+    def test_no_other_redirection_followed(self):
+        for status, location in (
+            (303, "http://api.media.atlassian.com/file/0000/binary"),
+            (303, "https://example.com/file/0000/binary"),
+            (303, "https://api.media.atlassian.com.example.com/file/0000/binary"),
+            (303, None),
+            (302, self.MEDIA),
+            (307, self.MEDIA),
+        ):
+            with self.subTest(status=status, location=location):
+                self.upstream.requests.clear()
+                self.media_behind(
+                    status,
+                    location
+                )
+                answer, body = self.call("GET", self.ATTACHMENT)
+                self.assertEqual((answer, body), (status, b""))
+                self.assertEqual(len(self.upstream.requests), 1)
 
     def test_assignee_names_the_account_id(self):
         self.upstream.response = (204, b"", {})

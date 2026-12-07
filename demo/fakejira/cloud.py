@@ -11,6 +11,9 @@ what a real Cloud site answers (company-managed project), with the scenario's in
 - the backlog writes the word "None" for the dates of a sprint not scheduled yet;
 - a quick filter's JQL names people by account id;
 - rest/api/2/search is gone (410), replaced by rest/api/2/search/jql, which pages with a token.
+
+Not reproduced: a real site answers an attachment with a 303 to a signed link on api.media.atlassian.com, which
+the relay follows (tests/test_handler.py); here the attachments are served directly, as on Server.
 """
 import re
 import uuid

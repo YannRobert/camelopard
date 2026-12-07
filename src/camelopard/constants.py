@@ -33,6 +33,9 @@ IMAGE_MAX_AGE_S = 7 * 24 * 3600
 UPSTREAM_TIMEOUT_S = 30
 # Jira Cloud sites live under Atlassian's domain; one elsewhere sets "cloud" in the configuration.
 CLOUD_HOST_SUFFIX = ".atlassian.net"
+# Where Jira Cloud keeps attachments: it answers a request for one with a 303 to a link of this host, signed for
+# a few minutes and taking no credentials. The relay follows it there, and nowhere else.
+CLOUD_MEDIA_HOST = "api.media.atlassian.com"
 # A connection idle for longer is closed rather than reused: the proxy or the server has probably already
 # dropped it, and trying it would cost a round trip for nothing.
 UPSTREAM_IDLE_S = 30
