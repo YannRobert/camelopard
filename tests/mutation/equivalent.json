@@ -138,5 +138,117 @@
     "line": "full = state.get(\"fields\") != self._signature or now - state[\"fullSyncAt\"] > FULL_SYNC_INTERVAL_S",
     "mutant": "full = state.get(\"fields\") != self._signature or now % state[\"fullSyncAt\"] > FULL_SYNC_INTERVAL_S",
     "why": "While less than twice the last full pass's time has gone by, which any clock past 1970 keeps, now % last == now - last: they differ only on a clock set back before the last pass."
+  },
+  {
+    "module": "handler",
+    "operator": "core/ReplaceBinaryOperator_Add_BitOr",
+    "line": "for _ in range(MAX_TRANSITION_STEPS + 1):",
+    "mutant": "for _ in range(MAX_TRANSITION_STEPS | 1):",
+    "why": "MAX_TRANSITION_STEPS is 20, and 20 | 1 is 21, as 20 + 1."
+  },
+  {
+    "module": "handler",
+    "operator": "core/ReplaceBinaryOperator_Add_BitXor",
+    "line": "for _ in range(MAX_TRANSITION_STEPS + 1):",
+    "mutant": "for _ in range(MAX_TRANSITION_STEPS ^ 1):",
+    "why": "MAX_TRANSITION_STEPS is 20, and 20 ^ 1 is 21, as 20 + 1."
+  },
+  {
+    "module": "handler",
+    "operator": "core/ReplaceBinaryOperator_Sub_Mod",
+    "line": "time.time() - datetime.fromisoformat(cached[\"syncedAt\"]).timestamp() < ISSUE_FRESH_S",
+    "mutant": "time.time() % datetime.fromisoformat(cached[\"syncedAt\"]).timestamp() < ISSUE_FRESH_S",
+    "why": "A copy's date is in the past and later than half the current time: now % synced is then now - synced."
+  },
+  {
+    "module": "handler",
+    "operator": "core/ReplaceBinaryOperator_Sub_Mod",
+    "line": "or (checked is not None and time.time() - checked < mirror.checked_fresh_s)",
+    "mutant": "or (checked is not None and time.time() % checked < mirror.checked_fresh_s)",
+    "why": "The same for the start of the last pass: now % checked is now - checked."
+  },
+  {
+    "module": "handler",
+    "operator": "core/ReplaceComparisonOperator_Eq_LtE",
+    "line": "if status == 200 and content_type.startswith(\"image/\"):",
+    "mutant": "if status <= 200 and content_type.startswith(\"image/\"):",
+    "why": "http.client handles every 1xx itself: no status relayed is below 200."
+  },
+  {
+    "module": "handler",
+    "operator": "core/ReplaceComparisonOperator_Eq_Is",
+    "line": "if (before is None) == (after is None) or not all(isinstance(k, str) and ISSUE_KEY.match(k) for k in (key, neighbour)):",
+    "mutant": "if (before is None) is (after is None) or not all(isinstance(k, str) and ISSUE_KEY.match(k) for k in (key, neighbour)):",
+    "why": "Both sides are bools, True and False being singletons: identity and equality agree."
+  },
+  {
+    "module": "handler",
+    "operator": "core/ReplaceComparisonOperator_Eq_Is",
+    "line": "transition = next(t for t in transitions if str(t[\"to\"][\"id\"]) == path[0])",
+    "mutant": "transition = next(t for t in transitions if str(t[\"to\"][\"id\"]) is path[0])",
+    "why": "path[0] is str() of an id from these very transitions, read live for the start status, and str() of a str is the same object: the first match is the same."
+  },
+  {
+    "module": "handler",
+    "operator": "core/ReplaceComparisonOperator_NotEq_IsNot",
+    "line": "valid_neighbour = (before is None and after is None) or ((before is None) != (after is None) and isinstance(neighbour, str) and ISSUE_KEY.match(neighbour))",
+    "mutant": "valid_neighbour = (before is None and after is None) or ((before is None) is not (after is None) and isinstance(neighbour, str) and ISSUE_KEY.match(neighbour))",
+    "why": "Both sides are bools, True and False being singletons: identity and equality agree."
+  },
+  {
+    "module": "handler",
+    "operator": "core/NumberReplacer",
+    "line": "length = int(self.headers.get(\"Content-Length\") or 0)",
+    "mutant": "length = int(self.headers.get(\"Content-Length\") or -1)",
+    "why": "-1 fails 0 < length just as 0 does: the same 400, the same closed connection."
+  },
+  {
+    "module": "handler",
+    "operator": "core/NumberReplacer",
+    "line": "return 502, [f\"Jira unreachable: {error}\"]",
+    "mutant": "return 503, [f\"Jira unreachable: {error}\"]",
+    "why": "put_rank only compares this status with 500, and put_sprint discards it: 503 reads as 502."
+  },
+  {
+    "module": "handler",
+    "operator": "core/NumberReplacer",
+    "line": "return 502, [f\"Jira unreachable: {error}\"]",
+    "mutant": "return 501, [f\"Jira unreachable: {error}\"]",
+    "why": "put_rank only compares this status with 500, and put_sprint discards it: 501 reads as 502."
+  },
+  {
+    "module": "handler",
+    "operator": "core/NumberReplacer",
+    "line": "return status, [message for entry in entries if entry.get(\"status\", 200) >= 400 for message in entry.get(\"errors\", [\"refused\"])]",
+    "mutant": "return status, [message for entry in entries if entry.get(\"status\", 201) >= 400 for message in entry.get(\"errors\", [\"refused\"])]",
+    "why": "The default stands for an entry without a status, taken as accepted: any value below 400 says the same."
+  },
+  {
+    "module": "handler",
+    "operator": "core/NumberReplacer",
+    "line": "return status, [message for entry in entries if entry.get(\"status\", 200) >= 400 for message in entry.get(\"errors\", [\"refused\"])]",
+    "mutant": "return status, [message for entry in entries if entry.get(\"status\", 199) >= 400 for message in entry.get(\"errors\", [\"refused\"])]",
+    "why": "The default stands for an entry without a status, taken as accepted: any value below 400 says the same."
+  },
+  {
+    "module": "handler",
+    "operator": "core/NumberReplacer",
+    "line": "return status, [message for entry in entries if entry.get(\"status\", 200) >= 400 for message in entry.get(\"errors\", [\"refused\"])]",
+    "mutant": "return status, [message for entry in entries if entry.get(\"status\", 200) >= 399 for message in entry.get(\"errors\", [\"refused\"])]",
+    "why": "Jira's 207 entries carry 200 or a 4xx/5xx status, never 399."
+  },
+  {
+    "module": "handler",
+    "operator": "core/NumberReplacer",
+    "line": "etag = '\"' + hashlib.sha256(body).hexdigest()[:16] + '\"'",
+    "mutant": "etag = '\"' + hashlib.sha256(body).hexdigest()[: 17] + '\"'",
+    "why": "The ETag is opaque to the browser: any prefix of the hash revalidates the same way."
+  },
+  {
+    "module": "handler",
+    "operator": "core/NumberReplacer",
+    "line": "etag = '\"' + hashlib.sha256(body).hexdigest()[:16] + '\"'",
+    "mutant": "etag = '\"' + hashlib.sha256(body).hexdigest()[: 15] + '\"'",
+    "why": "The ETag is opaque to the browser: any prefix of the hash revalidates the same way."
   }
 ]
